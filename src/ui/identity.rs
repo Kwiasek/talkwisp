@@ -51,12 +51,12 @@ impl Talkwisp {
     }
 
     pub(super) fn identity_view(&self, cx: &mut Cx) -> AnyElement {
-        let note = |t: &'static str| div().text_size(px(13.)).text_color(rgb(p().muted)).child(t);
+        let note = |t: &'static str| div().text_size(px(13.)).text_color(rgb(p().muted)).child(text::selectable(t, t));
         let (uid, previous) = self.own_identity.clone().unwrap_or_default();
         column()
             .child(title(tr!("Identity").to_string()))
             .child(note(tr!("Servers recognise you by it and tie your groups and permissions to it.")))
-            .child(div().px_3().py(px(8.)).rounded(r(10.)).bg(p().inset).text_size(px(13.)).truncate().child(uid))
+            .child(div().px_3().py(px(8.)).rounded(r(10.)).bg(p().inset).text_size(px(13.)).child(text::selectable("own-uid", uid)))
             .child(note(tr!("To keep your groups from TeamSpeak, open Tools → Identities there, right-click your identity, export it to a file and import that file here.")))
             .child(note(tr!("Your current identity is kept, so you can go back to it. Do not give the file to anyone: whoever has it can pretend to be you.")))
             .child(
