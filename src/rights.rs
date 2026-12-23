@@ -142,7 +142,7 @@ impl Rights {
         Self::new(|_| -1)
     }
 
-    #[cfg(feature = "demo")]
+    #[cfg(any(test, feature = "demo"))]
     pub fn none() -> Self {
         Self::new(|_| 0)
     }

@@ -8,6 +8,7 @@ mod slider;
 mod text;
 mod menu;
 mod motion;
+mod overlay;
 mod panels;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -20,7 +21,7 @@ use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
     div, hsla, linear_color_stop, linear_gradient, px, relative, rgb, rgba, svg, AnyElement, App,
-    BoxShadow, ClipboardItem, Context, Decorations, Div, Entity, FontWeight, HighlightStyle, Hsla,
+    BoxShadow, ClipboardItem, Context, Decorations, Div, Entity, Focusable, FontWeight, HighlightStyle, Hsla,
     KeyDownEvent, MouseButton, RenderImage, Rgba, ScrollHandle, SharedString, Stateful,
     Subscription, Task, UnderlineStyle, Window, WindowControlArea,
 };
@@ -57,6 +58,8 @@ pub use look::Look;
 const HISTORY: usize = 500;
 /// How many saved messages are shown at once.
 const HISTORY_PAGE: usize = 100;
+/// The most messages shown while searching.
+const FOUND: usize = 200;
 const FONT: &str = if cfg!(windows) { "Segoe UI" } else { ".SystemUIFont" };
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
@@ -169,7 +172,14 @@ pub struct Talkwisp {
     devices: (Vec<String>, Vec<String>),
     capturing: Option<Action>,
     more: bool,
-    user_volumes: HashMap<u16, f32>,
+    overlay: overlay::Shown,
+    /// Text searched for in the channel list, while the field is open.
+    find: Entity<InputState>,
+    finding: bool,
+    /// The same for messages of the open conversation, with the messages found.
+    find_text: Entity<InputState>,
+    finding_text: bool,
+    found: Vec<Line>,
     address: Entity<InputState>,
     nickname: Entity<InputState>,
     password: Entity<InputState>,
@@ -410,6 +420,8 @@ impl Talkwisp {
         let channel = input(cx, window, tr!("e.g. Lobby/Games"), false);
         let message = input(cx, window, tr!("Message to the channel"), false);
         let channel_password = input(cx, window, tr!("Password"), true);
+        let find = input(cx, window, tr!("Person or channel"), false);
+        let find_text = input(cx, window, tr!("Find in this conversation"), false);
         let f_name = input(cx, window, "", false);
         let f_topic = input(cx, window, "", false);
         let f_password = input(cx, window, "", true);
@@ -451,6 +463,7 @@ impl Talkwisp {
         motion::set(s.animations, cx);
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
             this.active = window.is_window_active();
+            this.sync_overlay(window, cx);
             motion::set(this.core.settings().animations, cx);
             cx.notify();
         }));
@@ -501,12 +514,28 @@ impl Talkwisp {
             this.core.audio.set_stream_volume(v.end());
         }));
         subs.push(cx.subscribe(&user_volume, |this, _, e: &SliderEvent, cx| {
-            if let (SliderEvent::Change(v), Modal::Profile(id)) = (e, &this.modal) {
-                this.core.set_user_volume(*id, v.end());
-                this.user_volumes.insert(*id, v.end());
+            let (v, done) = match e {
+                SliderEvent::Change(v) => (v, false),
+                SliderEvent::Release(v) => (v, true),
+            };
+            let Modal::Profile(id) = this.modal else { return };
+            if let Some(uid) = this.client(id).map(|c| c.uid.clone()).filter(|uid| !uid.is_empty()) {
+                this.core.set_user_volume(&uid, v.end(), done);
                 cx.notify();
             }
         }));
+        subs.push(cx.subscribe(&find, |_, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                cx.notify();
+            }
+        }));
+        subs.push(cx.subscribe(&find_text, |this, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                this.find_messages(cx);
+            }
+        }));
+        // The last window closed ends the program, so the overlay must not outlive this one.
+        subs.push(cx.on_release(|this, cx| this.overlay.close(cx)));
 
         cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = rx.next().await {
@@ -557,7 +586,12 @@ impl Talkwisp {
             devices: Default::default(),
             capturing: None,
             more: false,
-            user_volumes: HashMap::new(),
+            overlay: Default::default(),
+            find,
+            finding: false,
+            find_text,
+            finding_text: false,
+            found: Vec::new(),
             address,
             nickname,
             password,
@@ -611,6 +645,7 @@ impl Talkwisp {
         if matches!(event, Ui::Status(..) | Ui::Snapshot(_)) {
             crate::tray::refresh();
         }
+        let shown_above = matches!(event, Ui::Status(..) | Ui::Snapshot(_) | Ui::Voice(_));
         match event {
             Ui::Status(state, detail) => {
                 match state {
@@ -619,7 +654,6 @@ impl Talkwisp {
                             self.reset_rooms();
                             self.select_room(RoomId::Channel, window, cx);
                         }
-                        self.user_volumes.clear();
                         self.info.clear();
                         self.core.remember_password();
                         // The password should not stay in memory longer than needed.
@@ -745,6 +779,9 @@ impl Talkwisp {
             }
             Ui::Quit => window.remove_window(),
         }
+        if shown_above {
+            self.sync_overlay(window, cx);
+        }
         cx.notify();
     }
 
@@ -794,6 +831,11 @@ impl Talkwisp {
         };
         let kept = self.history.as_ref().filter(|_| !key.is_empty() && self.core.settings().keep_history);
         let older = kept.map(|h| h.load(&key)).unwrap_or_default();
+        // A closed conversation opened again, for example from a notification.
+        let name = match id {
+            RoomId::Private(n) if name.is_empty() => self.client(n).map(|c| c.name.clone()).unwrap_or_default(),
+            _ => name,
+        };
         let room = ChatRoom { id, name, lines: VecDeque::new(), key, older, unread: false };
         let i = match old {
             // The server gave the number of someone who left to another person.
@@ -808,6 +850,18 @@ impl Talkwisp {
         };
         self.show_older(i);
         &mut self.rooms[i]
+    }
+
+    /// Closes the tab of a private conversation. Its saved messages stay on disk.
+    fn close_room(&mut self, id: RoomId, window: &mut Window, cx: &mut Cx) {
+        if !matches!(id, RoomId::Private(_)) {
+            return;
+        }
+        self.rooms.retain(|r| r.id != id);
+        if self.room == id {
+            self.select_room(RoomId::Channel, window, cx);
+        }
+        cx.notify();
     }
 
     /// Moves a page of saved messages to the top of the conversation.
@@ -879,6 +933,8 @@ impl Talkwisp {
             (&self.nickname, tr!("3 to 30 characters")),
             (&self.channel, tr!("e.g. Lobby/Games")),
             (&self.channel_password, tr!("Password")),
+            (&self.find, tr!("Person or channel")),
+            (&self.find_text, tr!("Find in this conversation")),
             (&self.f_key, tr!("Paste the key from an administrator")),
         ] {
             input.update(cx, |i, cx| i.set_placeholder(hint, window, cx));
@@ -905,6 +961,9 @@ impl Talkwisp {
             RoomId::Private(_) => trf!("Message to {name}", name = room.name),
         };
         self.message.update(cx, |i, cx| i.set_placeholder(hint, window, cx));
+        if self.finding_text {
+            self.find_messages(cx);
+        }
         self.log_scroll.scroll_to_bottom();
         cx.notify();
     }
@@ -1093,6 +1152,27 @@ impl Talkwisp {
         }
         if k.key == "escape" && !matches!(self.modal, Modal::None) {
             self.close_modal(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if k.key == "escape" && (self.finding || self.finding_text) {
+            // The field being typed in closes first.
+            let typing = self.find_text.read(cx).focus_handle(cx).is_focused(window);
+            if self.finding_text && (typing || !self.finding) {
+                self.toggle_find_text(false, window, cx);
+            } else {
+                self.toggle_find(false, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        let online = matches!(self.state, State::Online | State::Reconnecting) && matches!(self.modal, Modal::None);
+        if online && k.key == "f" && k.modifiers.control && !k.modifiers.alt {
+            if k.modifiers.shift {
+                self.toggle_find_text(true, window, cx);
+            } else {
+                self.toggle_find(true, window, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -1292,6 +1372,67 @@ impl Talkwisp {
             })
     }
 
+    /// Opens or closes the search in the channel list.
+    fn toggle_find(&mut self, on: bool, window: &mut Window, cx: &mut Cx) {
+        self.finding = on;
+        self.find.update(cx, |i, cx| i.set_value("", window, cx));
+        if on {
+            self.find.read(cx).focus_handle(cx).focus(window, cx);
+        } else {
+            self.idle.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_find_text(&mut self, on: bool, window: &mut Window, cx: &mut Cx) {
+        self.finding_text = on;
+        self.find_text.update(cx, |i, cx| i.set_value("", window, cx));
+        self.found.clear();
+        if on {
+            self.find_text.read(cx).focus_handle(cx).focus(window, cx);
+        } else {
+            self.message.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        self.log_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// The text searched for in messages, or empty.
+    fn sought(&self, cx: &App) -> String {
+        if self.finding_text { crate::find::fold(self.find_text.read(cx).value().trim()) } else { String::new() }
+    }
+
+    /// Looks through the open conversation, together with the saved messages not shown yet.
+    fn find_messages(&mut self, cx: &mut Cx) {
+        let sought = self.sought(cx);
+        self.found.clear();
+        let Some(room) = self.rooms.iter().find(|r| r.id == self.room).filter(|_| !sought.is_empty()) else {
+            return cx.notify();
+        };
+        let fits = |from: Option<&str>, text: &str| {
+            crate::find::fold(text).contains(&sought) || from.is_some_and(|f| crate::find::fold(f).contains(&sought))
+        };
+        let mut found: Vec<Line> = Vec::new();
+        for l in room.lines.iter().rev().filter(|l| fits(l.from.as_ref().map(|f| f.0.as_str()), &l.body.text)).take(FOUND) {
+            found.push(Line { time: l.time.clone(), from: l.from.clone(), body: l.body.clone(), born: None, ..*l });
+        }
+        for m in room.older.iter().rev() {
+            if found.len() >= FOUND {
+                break;
+            }
+            let body = richtext::parse(&m.text);
+            if fits(Some(&m.from), &body.text) {
+                let number = self.next_line;
+                self.next_line += 1;
+                found.push(Line { time: stamp(m.at), from: Some((m.from.clone(), m.own)), body, poke: m.poke, born: None, number });
+            }
+        }
+        found.reverse();
+        self.found = found;
+        self.log_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
     fn channel_row(&self, i: usize, c: &ChannelView, here: bool, cx: &mut Cx) -> AnyElement {
         if let Some(s) = &c.spacer {
             let text = if s.align == '*' {
@@ -1441,9 +1582,10 @@ impl Talkwisp {
         let here = self.me().map(|c| c.channel);
         let marks = Marks::new(self.core.settings());
         let mut rows = Vec::new();
-        for (i, ch) in snap.channels.iter().enumerate() {
+        let found = if self.finding { crate::find::tree(snap, &self.find.read(cx).value()) } else { None };
+        for (i, ch) in snap.channels.iter().enumerate().filter(|(_, ch)| found.as_ref().is_none_or(|f| f.channels.contains(&ch.id))) {
             rows.push(self.channel_row(i, ch, here == Some(ch.id), cx));
-            for c in snap.clients.iter().filter(|c| c.channel == ch.id) {
+            for c in snap.clients.iter().filter(|c| c.channel == ch.id && found.as_ref().is_none_or(|f| f.people.contains(&c.id))) {
                 let talking = self.talking.contains(&c.id);
                 let dot = if self.whispering.contains(&c.id) { p().info } else if talking { p().accent } else { p().faint };
                 let id = c.id;
@@ -1493,6 +1635,19 @@ impl Talkwisp {
                     .child(div().flex_1().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(snap.server.clone()))
                     .child(
                         div()
+                            .id("find")
+                            .p_1()
+                            .rounded_full()
+                            .hover(|s| s.bg(p().over))
+                            .child(icon("search", rgb(if self.finding { p().accent } else { p().muted }), 16.))
+                            .tooltip(|w, cx| Tooltip::new(tr!("Find a person or channel (Ctrl+F)")).build(w, cx))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                cx.stop_propagation();
+                                this.toggle_find(!this.finding, w, cx);
+                            })),
+                    )
+                    .child(
+                        div()
                             .id("friends")
                             .p_1()
                             .rounded_full()
@@ -1508,6 +1663,8 @@ impl Talkwisp {
                     .child(icon("info", rgb(p().muted), 16.))
                     .on_click(cx.listener(|this, _, w, cx| this.open_server(w, cx))),
             )
+            .when(self.finding, |d| d.child(div().flex_none().mb_2().child(Input::new(&self.find))))
+            .when(rows.is_empty() && found.is_some(), |d| d.child(div().px(px(10.)).text_color(rgb(p().muted)).child(tr!("Nothing found"))))
             .child(div().id("tree").flex_1().min_h_0().overflow_y_scroll().children(rows))
     }
 
@@ -1589,10 +1746,12 @@ impl Talkwisp {
     }
 
     fn chat(&self, cx: &mut Cx) -> impl IntoElement {
-        let room = self.rooms.iter().find(|r| r.id == self.room);
+        let searching = !self.sought(cx).is_empty();
+        let room = self.rooms.iter().find(|r| r.id == self.room).filter(|_| !searching);
         let rows: Vec<_> = room
             .into_iter()
             .flat_map(|r| r.lines.iter())
+            .chain(self.found.iter().filter(|_| searching))
             .map(|l| {
                 let row = self.message_row(l, cx);
                 if l.born.is_some_and(|b| b.elapsed() < motion::APPEAR * 2) {
@@ -1603,7 +1762,7 @@ impl Talkwisp {
             })
             .collect();
         let empty = rows.is_empty();
-        let more = self.rooms.iter().position(|r| r.id == self.room && !r.older.is_empty());
+        let more = self.rooms.iter().position(|r| r.id == self.room && !r.older.is_empty() && !searching);
         panel()
             .flex_1()
             .min_h_0()
@@ -1611,7 +1770,7 @@ impl Talkwisp {
             .flex_col()
             .p(px(10.))
             .child(
-                div().id("tabs").flex_none().flex().gap_1().overflow_x_scroll().children(self.rooms.iter().enumerate().map(|(i, r)| {
+                div().flex_none().pb_1().flex().items_center().gap_2().child(div().id("tabs").flex_1().min_w_0().flex().gap_1().overflow_x_scroll().children(self.rooms.iter().enumerate().map(|(i, r)| {
                     let id = r.id;
                     chip(("tab", i), r.name.clone(), id == self.room)
                         .flex()
@@ -1619,8 +1778,37 @@ impl Talkwisp {
                         .items_center()
                         .gap_2()
                         .when(r.unread, |d| d.child(div().size(px(6.)).rounded_full().bg(rgb(p().danger))))
+                        .when(matches!(id, RoomId::Private(_)), |d| {
+                            d.pr(px(6.))
+                                .child(
+                                    div()
+                                        .id("close-tab")
+                                        .p(px(2.))
+                                        .rounded_full()
+                                        .hover(|s| s.bg(p().over))
+                                        .child(icon("x", rgb(p().muted), 12.))
+                                        .tooltip(|w, cx| Tooltip::new(tr!("Close this conversation")).build(w, cx))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.close_room(id, window, cx);
+                                        })),
+                                )
+                                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_room(id, window, cx)))
+                        })
                         .on_click(cx.listener(move |this, _, window, cx| this.select_room(id, window, cx)))
-                })),
+                })))
+                .when(self.finding_text, |d| d.child(div().w(px(220.)).flex_none().child(Input::new(&self.find_text))))
+                .child(
+                    div()
+                        .id("find-text")
+                        .p_1()
+                        .rounded_full()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(hover()))
+                        .child(icon("search", rgb(if self.finding_text { p().accent } else { p().muted }), 16.))
+                        .tooltip(|w, cx| Tooltip::new(tr!("Find a message (Ctrl+Shift+F)")).build(w, cx))
+                        .on_click(cx.listener(|this, _, w, cx| this.toggle_find_text(!this.finding_text, w, cx))),
+                ),
             )
             .child(
                 div()
@@ -1636,7 +1824,10 @@ impl Talkwisp {
                             .flex()
                             .flex_col()
                             .gap(px(7.))
-                            .when(empty, |d| d.text_color(rgb(p().muted)).child(tr!("Nobody has written anything yet.")))
+                            .when(empty, |d| d.text_color(rgb(p().muted)).child(if searching { tr!("Nothing found") } else { tr!("Nobody has written anything yet.") }))
+                            .when(searching && self.found.len() >= FOUND, |d| {
+                                d.child(div().text_color(rgb(p().muted)).child(tr!("Only the newest matching messages are shown.")))
+                            })
                             .children(more.map(|i| {
                                 div().flex().justify_center().child(chip("older", tr!("Show earlier messages"), false).on_click(cx.listener(move |this, _, _, cx| {
                                     this.show_older(i);
@@ -2114,6 +2305,7 @@ impl Talkwisp {
                 chip("wipe", if self.wipe { tr!("Click again to delete everything") } else { tr!("Delete the history") }, self.wipe)
                     .on_click(cx.listener(|this, _, _, cx| this.wipe_history(cx))),
             ))
+            .when(cfg!(windows), |d| d.child(heading(tr!("Game overlay"))).child(self.overlay_settings(cx)))
             .child(heading(tr!("Starting")))
             .child(div().flex().flex_wrap().gap_1().children([(true, tr!("Start with the system")), (false, tr!("Start only by hand"))].map(|(on, label)| {
                 chip(label, label, self.autostart == on).on_click(cx.listener(move |this, _, _, cx| {

@@ -138,6 +138,41 @@ pub struct Snapshot {
     pub clients: Vec<ClientView>,
 }
 
+/// Channels as `(id, depth, name)` and people as `(id, channel, name)`; the first person is us.
+#[cfg(test)]
+pub fn sample(channels: &[(u64, usize, &str)], clients: &[(u16, u64, &str)]) -> Snapshot {
+    let channel = |&(id, depth, name): &(u64, usize, &str)| ChannelView {
+        entry: Entry::Open,
+        id,
+        icon: 0,
+        description: None,
+        kind: ChannelType::Permanent,
+        codec: "",
+        quality: 0,
+        max_clients: None,
+        talk_power: 0,
+        can: ChannelCan::all(true),
+        depth,
+        name: name.into(),
+        topic: String::new(),
+        locked: false,
+        spacer: None,
+    };
+    Snapshot {
+        server: String::new(),
+        icon: 0,
+        welcome: String::new(),
+        max_clients: 0,
+        version: String::new(),
+        server_groups: Vec::new(),
+        channel_groups: Vec::new(),
+        own: clients[0].0,
+        rights: Rights::none(),
+        channels: channels.iter().map(channel).collect(),
+        clients: clients.iter().map(|&(id, channel, name)| ClientView { id, channel, name: name.into(), ..Default::default() }).collect(),
+    }
+}
+
 impl Default for ClientCan {
     fn default() -> Self {
         Self { kick_server: true, kick_channel: true, ban: true, shift: true, poke: true, write: true, whisper: true }

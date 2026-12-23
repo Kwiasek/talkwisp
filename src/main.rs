@@ -12,6 +12,7 @@ mod core;
 mod demo;
 mod voice;
 mod autostart;
+mod find;
 mod history;
 mod rights;
 mod share;
@@ -57,7 +58,7 @@ macro_rules! icons {
     };
 }
 icons!("mic", "ear", "moon", "leave", "gear", "lock", "send", "vol", "x", "min", "max", "info", "crown", "shield",
-    "wrench", "voice", "star", "plus", "door", "ban", "full", "whisper", "file", "folder", "screen", "expand", "hush", "pen", "heart");
+    "wrench", "voice", "star", "plus", "door", "ban", "full", "whisper", "file", "folder", "screen", "expand", "hush", "pen", "heart", "search");
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {

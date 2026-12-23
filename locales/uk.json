@@ -381,5 +381,22 @@
   "Starting": "Запуск",
   "Start with the system": "Запускати разом із системою",
   "Start only by hand": "Запускати лише вручну",
-  "This could not be changed: {error}": "Не вдалося це змінити: {error}"
+  "This could not be changed: {error}": "Не вдалося це змінити: {error}",
+  "Person or channel": "Людина або канал",
+  "Find in this conversation": "Шукати в цій розмові",
+  "Find a person or channel (Ctrl+F)": "Знайти людину або канал (Ctrl+F)",
+  "Find a message (Ctrl+Shift+F)": "Знайти повідомлення (Ctrl+Shift+F)",
+  "Nothing found": "Нічого не знайдено",
+  "Only the newest matching messages are shown.": "Показано лише найновіші відповідні повідомлення.",
+  "Close this conversation": "Закрити цю розмову",
+  "Game overlay": "Оверлей у грі",
+  "Overlay on": "Оверлей увімкнено",
+  "Overlay off": "Оверлей вимкнено",
+  "Only talking people": "Лише ті, хто говорить",
+  "Everybody in the channel": "Усі в каналі",
+  "Top left": "Угорі ліворуч",
+  "Top right": "Угорі праворуч",
+  "Bottom left": "Унизу ліворуч",
+  "Bottom right": "Унизу праворуч",
+  "Shows who is talking above other windows while you use another program. In games choose the borderless or windowed mode.": "Показує поверх інших вікон, хто говорить, поки ви користуєтеся іншою програмою. В іграх виберіть віконний режим або режим без рамки."
 }

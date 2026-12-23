@@ -2,6 +2,13 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## Unreleased
+
+- Game overlay on Windows: a small window above the game shows who is talking, and clicks go through it. Switch it on in the settings; games need the borderless or windowed mode
+- Search: Ctrl+F finds people and channels, Ctrl+Shift+F finds messages in the open conversation, also the saved ones
+- The volume set for a person is remembered on every server
+- Private conversations can be closed with the x on their tab
+
 ## 0.13.0
 
 - Chat history: messages from the channel, the server and private conversations are saved on this computer and shown again after connecting. It can be switched off or deleted in the settings
