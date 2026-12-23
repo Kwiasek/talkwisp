@@ -26,6 +26,7 @@ use crate::update::Update;
 use crate::rights;
 use crate::share::{signal, Screen, ShareCmd, ShareView, Shares};
 use crate::sounds::Sound;
+use crate::status::{self, Status};
 use crate::transfers::{self, FileCmd, FileView, TransferView, Transfers};
 
 #[derive(Debug, Clone)]
@@ -259,6 +260,8 @@ pub async fn run(
     let mut ban_list = Vec::new();
     let mut own = rights::Own::default();
     let mut shares = Shares::new(ui.clone(), audio.clone());
+    let mut status = status::Sync::default();
+    let mut want_away = None;
     let mut messages = 0u32;
     let mut transfers = Transfers::default();
     let mut shown = Vec::new();
@@ -308,8 +311,6 @@ pub async fn run(
                                 ui(Ui::Notice(Room::Server, text.to_string()));
                             }
                         }
-                        // The user may have switched the microphone while connecting.
-                        sync_mute(&mut con, &audio)?;
                         // Permission names are needed for understandable refusal messages.
                         let list = con.get_state()?.server.perm_list();
                         asks.insert(list.send_with_result(&mut con)?.0, Ask::Quiet);
@@ -325,6 +326,7 @@ pub async fn run(
                 StreamItem::Audio(packet) => audio.play(packet),
                 StreamItem::DisconnectedTemporarily(reason) => {
                     online = false;
+                    status = Default::default();
                     asks.clear();
                     own = rights::Own::default();
                     files.active.clear();
@@ -350,6 +352,14 @@ pub async fn run(
                 StreamItem::MessageResult(handle, result) => {
                     // Channel descriptions and client details arrive without a change event.
                     dirty = true;
+                    match status.answer(handle.0, result.is_ok(), Instant::now()) {
+                        status::Outcome::Refused => {
+                            tracing::warn!(?result, "Mute or away change refused, trying again");
+                            toast(&ui, tr!("The server has not accepted your last mute or away change yet. Trying again…"));
+                        }
+                        status::Outcome::RefusedAgain => tracing::warn!(?result, "Mute or away change refused again"),
+                        _ => {}
+                    }
                     let ask = asks.remove(&handle.0);
                     // After the last removed entry, even a failed one, show the state from the server.
                     if matches!(ask, Some(Ask::Unbanned))
@@ -524,6 +534,9 @@ pub async fn run(
                             }
                         }
                     }
+                    // Sent below, together with changes that are still waiting.
+                    Cmd::SyncMute => {}
+                    Cmd::Away(on) => want_away = Some(on),
                     Cmd::Share(cmd) => shares.command(cmd),
                     Cmd::File(cmd, password) => match cmd {
                         FileCmd::List { channel, folder: path } => {
@@ -562,7 +575,7 @@ pub async fn run(
                             Cmd::Move { channel, password: Some(p) } => Ask::Enter(*channel, p.clone()),
                             _ => Ask::Plain,
                         };
-                        if let Some(handle) = execute(&mut con, &audio, cmd)? {
+                        if let Some(handle) = execute(&mut con, cmd)? {
                             asks.insert(handle, ask);
                         }
                     }
@@ -625,6 +638,18 @@ pub async fn run(
                     voice = now;
                     ui(Ui::Voice(voice.clone()));
                 }
+            }
+        }
+        if online {
+            // This also covers a microphone switched while connecting.
+            let want = Status {
+                muted: audio.shared.muted.load(Relaxed),
+                deaf: audio.shared.deaf.load(Relaxed),
+                away: want_away,
+            };
+            if status.due(want, Instant::now()) {
+                let handle = send_status(&mut con, want)?;
+                status.sent(handle, want, Instant::now());
             }
         }
         // Read the folder again if it is still the one on screen.
@@ -722,15 +747,15 @@ fn announce(ui: &Sink, audio: &Audio, con: &Connection, events: &[Event]) -> Res
     Ok(())
 }
 
-fn sync_mute(con: &mut Connection, audio: &Audio) -> Result<()> {
-    let (muted, deaf) = (audio.shared.muted.load(Relaxed), audio.shared.deaf.load(Relaxed));
-    let update =
-        con.get_state()?.client_update().set_input_muted(muted).set_output_muted(deaf);
-    update.send(con)?;
-    Ok(())
+fn send_status(con: &mut Connection, s: Status) -> Result<u16> {
+    let mut update = con.get_state()?.client_update().set_input_muted(s.muted).set_output_muted(s.deaf);
+    if let Some(on) = s.away {
+        update = update.set_away(on.then_some(""));
+    }
+    Ok(update.send_with_result(con)?.0)
 }
 
-fn execute(con: &mut Connection, audio: &Audio, cmd: Cmd) -> Result<Option<u16>> {
+fn execute(con: &mut Connection, cmd: Cmd) -> Result<Option<u16>> {
     let state = con.get_state()?;
     let handle = match cmd {
         Cmd::Move { channel, password } => {
@@ -751,14 +776,6 @@ fn execute(con: &mut Connection, audio: &Audio, cmd: Cmd) -> Result<Option<u16>>
                 ChatTarget::Private { id } => MessageTarget::Client(ClientId(id)),
             };
             state.send_message(target, &text).send_with_result(con)?
-        }
-        Cmd::SyncMute => {
-            sync_mute(con, audio)?;
-            return Ok(None);
-        }
-        Cmd::Away(on) => {
-            let update = state.client_update().set_away(on.then_some(""));
-            update.send_with_result(con)?
         }
         _ => return Ok(None),
     };

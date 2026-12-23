@@ -25,6 +25,7 @@ mod secret;
 mod session;
 mod settings;
 mod sounds;
+mod status;
 #[cfg(windows)]
 mod taskbar;
 mod tray;
