@@ -4,7 +4,7 @@ Versions follow [semantic versioning](https://semver.org).
 
 ## Unreleased
 
-- Trial on Windows: sharing a screen or a window with sound, directly between Talkwisp users in one channel
+- Trial: sharing a screen or a window with sound, directly between Talkwisp users in one channel. Sharing needs Windows, watching works on Linux too
 
 ## 0.9.1
 

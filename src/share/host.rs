@@ -90,7 +90,7 @@ impl Host {
                     for v in viewers.lock().unwrap().iter() {
                         let _ = v.media.try_send(Media::Sound { data: data.clone(), at });
                     }
-                    at += sound::FRAME as u64 / 2;
+                    at += super::FRAME as u64 / 2;
                 });
                 // The picture alone is still useful.
                 if let Err(error) = result {

@@ -302,7 +302,7 @@ mod tests {
 
     #[test]
     fn addresses_are_found_in_the_description() {
-        let side = |n| Side::new(n, Router::Usual, Instant::now());
+        let side = |n| Side::new(n, Router::Usual, Instant::now(), false);
         let mut a = side(1);
         let mut changes = a.rtc.sdp_api();
         changes.add_media(str0m::media::MediaKind::Video, str0m::media::Direction::SendOnly, None, None, None);
@@ -343,10 +343,17 @@ mod tests {
     }
 
     impl Side {
-        fn new(n: u8, router: Router, now: Instant) -> Self {
+        fn new(n: u8, router: Router, now: Instant, other_crypto: bool) -> Self {
             let local: SocketAddr = format!("192.168.{n}.2:5000{n}").parse().unwrap();
             let public: SocketAddr = format!("198.51.100.{n}:4000{n}").parse().unwrap();
-            let mut rtc = config(3_000_000).build(now);
+            #[allow(unused_mut)]
+            let mut config = config(3_000_000);
+            // The one used outside Windows, to be sure that both understand each other.
+            #[cfg(windows)]
+            if other_crypto {
+                config = config.set_crypto_provider(std::sync::Arc::new(str0m_rust_crypto::default_provider()));
+            }
+            let mut rtc = config.build(now);
             rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
             rtc.add_local_candidate(Candidate::server_reflexive(public, local, "udp").unwrap());
             Self { rtc, local, public, router, ports: Vec::new(), shut_out: Vec::new(), connected: false }
@@ -376,11 +383,17 @@ mod tests {
 
     /// `delay` in milliseconds one way; `lost` percent of packets disappear at random.
     fn connects(first: Router, second: Router, delay: u64, lost: u64, open: bool) -> bool {
+        shows_a_picture(first, second, delay, lost, open, [false, false])
+    }
+
+    /// `other` tells which sides use the encryption from outside Windows.
+    fn shows_a_picture(first: Router, second: Router, delay: u64, lost: u64, open: bool, other: [bool; 2]) -> bool {
         use str0m::media::{Direction, MediaKind};
         let begin = Instant::now();
-        let mut sides = [Side::new(1, first, begin), Side::new(2, second, begin)];
+        let mut sides = [Side::new(1, first, begin, other[0]), Side::new(2, second, begin, other[1])];
         let mut changes = sides[0].rtc.sdp_api();
-        changes.add_media(MediaKind::Video, Direction::SendOnly, None, None, None);
+        let video = changes.add_media(MediaKind::Video, Direction::SendOnly, None, None, None);
+        let mut arrived = false;
         let (offer, pending) = changes.apply().unwrap();
         let offer = str0m::change::SdpOffer::from_sdp_string(&offer.to_sdp_string()).unwrap();
         let answer = sides[1].rtc.sdp_api().accept_offer(offer).unwrap();
@@ -423,6 +436,7 @@ mod tests {
                                 println!("  side {i} at {} ms: {s:?}", step * 10);
                             }
                             sides[i].connected |= matches!(e, Event::Connected);
+                            arrived |= i == 1 && matches!(&e, Event::MediaData(d) if d.data.len() > 3000);
                         }
                         Output::Transmit(t) => {
                             if i == 1 && t.destination == sides[0].public && step * 10 < hold {
@@ -437,7 +451,13 @@ mod tests {
                     }
                 }
             }
-            if sides.iter().all(|s| s.connected) {
+            if step % 3 == 0 && sides.iter().all(|s| s.connected) {
+                let w = sides[0].rtc.writer(video).unwrap();
+                let pt = w.payload_params().find(|p| p.spec().format.packetization_mode == Some(1)).unwrap().pt();
+                let picture = [&[0, 0, 0, 1, 0x65][..], &[7; 4000]].concat();
+                w.write(pt, now, str0m::media::MediaTime::from_90khz(step * 900), picture).unwrap();
+            }
+            if arrived {
                 println!("{first:?} and {second:?}, delay {delay}, lost {lost}: connected after {} ms", step * 10);
                 return true;
             }
@@ -462,6 +482,13 @@ mod tests {
         // Known limit: here only a server in the middle helps.
         assert!(!connects(Router::Usual, Router::Strict, 20, 0, true));
         assert!(!connects(Router::Strict, Router::Usual, 20, 0, true));
+    }
+
+    #[test]
+    fn windows_and_other_systems_understand_each_other() {
+        for other in [[false, true], [true, false], [true, true]] {
+            assert!(shows_a_picture(Router::Usual, Router::Usual, 20, 0, true, other), "{other:?}");
+        }
     }
 
     /// Compares the way of connecting on bad networks; only prints.

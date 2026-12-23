@@ -1,34 +1,43 @@
 //! Sharing the screen or a window, with sound, directly between Talkwisp users.
 //!
 //! The TeamSpeak server only carries the short messages that set up a connection. Pictures and
-//! sound go straight from one computer to the other, encrypted. For now it works on Windows only.
+//! sound go straight from one computer to the other, encrypted. Sharing works on Windows only for
+//! now; watching works everywhere.
 
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
 mod codec;
+#[cfg(not(windows))]
+#[path = "codec_soft.rs"]
+mod codec;
+#[cfg(all(windows, test))]
+mod codec_soft;
 #[cfg(windows)]
 mod host;
-#[cfg(windows)]
+#[cfg(not(windows))]
+#[path = "host_none.rs"]
+mod host;
 mod link;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod picture;
-#[cfg(windows)]
 mod shares;
 pub mod signal;
 #[cfg(windows)]
 mod sound;
-#[cfg(windows)]
 mod watch;
 
 use std::sync::{Arc, Mutex};
 
 #[cfg(windows)]
 pub use capture::list;
-#[cfg(windows)]
 pub use shares::Shares;
 
+/// Whether our own screen can be shared.
 pub const SUPPORTED: bool = cfg!(windows);
+
+/// Values in one packet of sound: 20 ms in stereo.
+const FRAME: usize = 960 * 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -88,37 +97,7 @@ pub struct ShareView {
     pub watching: Option<u16>,
 }
 
-/// On other systems there is nothing to share with yet.
-#[cfg(not(windows))]
-mod none {
-    use super::*;
-    use crate::audio::Audio;
-    use crate::model::Snapshot;
-    use crate::session::Sink;
-
-    pub struct Shares;
-
-    pub enum Note {}
-
-    impl Shares {
-        pub fn new(_: Sink, _: Audio) -> Self {
-            Self
-        }
-        pub async fn next(&mut self) -> Note {
-            std::future::pending().await
-        }
-        pub fn note(&mut self, note: Note) -> Vec<(Option<u16>, signal::Signal)> {
-            match note {}
-        }
-        pub fn command(&mut self, _: ShareCmd) {}
-        pub fn signal(&mut self, _: u16, _: &str) {}
-        pub fn people(&mut self, _: &Snapshot) {}
-        pub fn reset(&mut self) {}
-    }
-}
-#[cfg(not(windows))]
-pub use none::Shares;
-
+/// On other systems one can only watch for now.
 #[cfg(not(windows))]
 pub fn list() -> Vec<Item> {
     Vec::new()

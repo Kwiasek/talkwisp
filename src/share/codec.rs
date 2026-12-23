@@ -378,6 +378,8 @@ mod tests {
         for (w, h) in [(1920u32, 1080u32), (1000, 700)] {
             let mut enc = Encoder::new(w, h, 30, 6_000_000).unwrap();
             let mut dec = Decoder::new().unwrap();
+            let mut soft = crate::share::codec_soft::Decoder::new().unwrap();
+            let (mut soft_shown, mut soft_time) = (0, Duration::ZERO);
             let (mut shown, mut nv12) = (0, Vec::new());
             let (mut enc_time, mut dec_time, mut size) = (Duration::ZERO, Duration::ZERO, 0);
             for i in 0..60u32 {
@@ -409,9 +411,22 @@ mod tests {
                         }
                     }
                     dec_time += t.elapsed();
+                    let t = Instant::now();
+                    if let Some(p) = soft.decode(&e.data).unwrap() {
+                        soft_shown += 1;
+                        assert_eq!((p.width, p.height), (w, h));
+                        if soft_shown == 30 {
+                            let far = p.data.chunks_exact(4).zip(bgra.chunks_exact(4));
+                            let wrong = far.filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 30)).count();
+                            assert!(wrong < (w * h / 50) as usize, "{wrong} wrong pixels in the portable decoder");
+                        }
+                    }
+                    soft_time += t.elapsed();
                 }
             }
             println!("{} {w}x{h}: shown {shown}/60, encoding {:?}, decoding {:?}, {} kB", enc.name, enc_time / 60, dec_time / 60, size / 1000);
+            println!("  portable decoder: shown {soft_shown}/60, {:?} each", soft_time / 60);
+            assert!(soft_shown >= 55);
             assert!(shown >= 55, "only {shown} pictures came out");
         }
     }

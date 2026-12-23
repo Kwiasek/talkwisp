@@ -10,7 +10,7 @@ use audiopus::{Application, Bitrate, Channels, SampleRate};
 use wasapi::{AudioClient, Direction, SampleType, StreamMode, WaveFormat};
 
 /// 20 ms of stereo at 48 kHz.
-pub const FRAME: usize = 960 * 2;
+use super::FRAME;
 
 /// Sends encoded packets until stopped. `process` = `None` means everything except this program,
 /// so that people do not hear themselves.

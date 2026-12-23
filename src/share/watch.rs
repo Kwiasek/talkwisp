@@ -13,8 +13,7 @@ use str0m::{Event, IceConnectionState};
 use super::codec::Decoder;
 use super::link::Link;
 use super::signal::Nat;
-use super::sound::FRAME;
-use super::Screen;
+use super::{Screen, FRAME};
 use crate::audio::Audio;
 
 pub struct Watch {
