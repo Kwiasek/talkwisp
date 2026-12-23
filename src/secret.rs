@@ -16,7 +16,9 @@ mod tests {
     #[test]
     fn password_round_trip_and_damage() {
         let sealed = seal("zażółć 123").unwrap();
-        assert!(!sealed.contains("123") && sealed.len() > 50);
+        // Short pieces can appear in the encrypted text by chance.
+        let hex: String = "zażółć 123".bytes().map(|b| format!("{b:02x}")).collect();
+        assert!(!sealed.contains("zażółć") && !sealed.to_lowercase().contains(&hex) && sealed.len() > 50);
         assert_eq!(open(&sealed).as_deref(), Some("zażółć 123"));
         assert_eq!(open("damaged"), None);
         assert_eq!(open(&sealed[..sealed.len() - 8]), None);

@@ -22,6 +22,7 @@ It is an independent project, not affiliated with or endorsed by TeamSpeak Syste
 - **Whispering** to chosen people and channels, by holding a hotkey or with a switch
 - **Channel files**: sending, downloading, folders and deleting
 - **Chat** in the channel, on the server and in private, with clickable links
+- **Screen sharing (trial)** with sound, from Windows, to other Talkwisp users in your channel
 - **Hotkeys** for talking and muting that also work in games
 - **Profiles and channels**: avatars, descriptions, group icons, and icons showing which channels you can join
 - **Administration**: moving, kicking, banning and unbanning, groups, channels, permissions, server settings
@@ -58,8 +59,10 @@ To build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 - Echo cancellation helps with speakers, but headphones still sound best.
 - To whisper, right-click people or channels and choose “Add to whisper”, then hold the whisper hotkey
   set in the settings. Without a choice the hotkey answers the last person who whispered to you.
-- Talkwisp has its own identity, so a server sees you as a new person. To get your rank, ask an
-  administrator for the group or use a privilege key.
+- Talkwisp starts with its own identity, so a server sees you as a new person. To keep your groups, export
+  your identity in TeamSpeak (Tools → Identities) and import the file at the bottom of the settings.
+- Screen sharing is a trial. It connects computers directly, which some networks do not allow, mobile ones
+  in particular.
 - Servers tie your permissions to the file `identity.json`. Keep a copy and never send it to anyone.
   It is in `%APPDATA%\Talkwisp` on Windows and in `~/.config/talkwisp` on Linux.
 - On Ubuntu 22.04 the window stays empty without a graphics card, because its software Vulkan driver is too old.
@@ -70,8 +73,12 @@ To build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Privacy
 
-Talkwisp connects only to the servers you choose and, when you check for updates, to GitHub.
+Talkwisp connects to the servers you choose and, when you check for updates, to GitHub.
 It has no telemetry.
+
+When you share your screen or watch someone, the picture goes directly between your computers, encrypted.
+The other person can then see your IP address. To find a way through routers, Talkwisp also asks public
+servers of Cloudflare and Google for your address; they do not get the picture.
 
 ## License
 

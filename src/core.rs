@@ -214,6 +214,7 @@ impl Core {
         let previous = self.session.lock().unwrap().take();
         let (audio, store, ui, away) =
             (self.audio.clone(), self.store.clone(), self.ui.clone(), self.away.clone());
+        let server = address.clone();
         let task = self.rt.spawn(async move {
             if let Some(p) = previous {
                 let _ = p.tx.send(Cmd::Disconnect);
@@ -232,7 +233,7 @@ impl Core {
                     identity,
                 };
                 let save = move |id: &_| {
-                    if let Err(error) = store.save_identity(id) {
+                    if let Err(error) = store.save_level(id) {
                         tracing::error!(%error, "Identity not saved");
                     }
                 };
@@ -241,6 +242,9 @@ impl Core {
             .await;
             audio.disconnect();
             let detail = result.err().map(|e| format!("{e:#}")).unwrap_or_default();
+            if !detail.is_empty() {
+                tracing::warn!(%server, reason = %detail, "Disconnected");
+            }
             ui(Ui::Status(State::Offline, detail));
         });
         *self.session.lock().unwrap() = Some(Running { tx, task });
@@ -276,6 +280,18 @@ impl Core {
 
     pub fn dir(&self) -> &Path {
         self.store.dir()
+    }
+
+    pub fn identity_state(&self) -> anyhow::Result<(String, bool)> {
+        self.store.identity_state()
+    }
+
+    pub fn import_identity(&self, file: &Path) -> anyhow::Result<()> {
+        self.store.replace_identity(&crate::identity::read(file)?)
+    }
+
+    pub fn restore_identity(&self) -> anyhow::Result<()> {
+        self.store.restore_identity()
     }
 
     pub fn check_update(&self) {

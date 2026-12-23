@@ -17,6 +17,25 @@ jobs:
         with:
           cache-on-failure: true
       - run: cargo test --locked
+  # A program to try before the change is released.
+  windows-trial:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: talkwisp-windows-trial
+          path: |
+            target/release/talkwisp.exe
+            LICENSE-MIT
+            LICENSE-APACHE
+          if-no-files-found: error
+          retention-days: 30
   linux:
     runs-on: ubuntu-22.04
     steps:
@@ -32,6 +51,23 @@ jobs:
           name: linux-demo
           path: target/debug/talkwisp
           retention-days: 3
+  linux-trial:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y $(cat packaging/linux/build-packages.txt)
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo build --release --locked
+      - run: mkdir trial && tar -czf trial/talkwisp-linux-trial.tar.gz LICENSE-MIT LICENSE-APACHE -C target/release talkwisp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: talkwisp-linux-trial
+          path: trial
+          if-no-files-found: error
+          retention-days: 30
   # The interface with sample data has to open, stay open and draw.
   # The software Vulkan driver in Ubuntu 22.04 leaves the window empty, so this needs a newer system.
   linux-window:

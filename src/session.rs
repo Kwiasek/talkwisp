@@ -24,6 +24,7 @@ use crate::perms::{self, PermView};
 use crate::pictures::{self, Pic};
 use crate::update::Update;
 use crate::rights;
+use crate::share::{signal, Screen, ShareCmd, ShareView, Shares};
 use crate::sounds::Sound;
 use crate::transfers::{self, FileCmd, FileView, TransferView, Transfers};
 
@@ -53,6 +54,7 @@ pub enum Cmd {
     Away(bool),
     /// Channel files, with the channel password if one is saved.
     File(FileCmd, Option<String>),
+    Share(ShareCmd),
     Disconnect,
 }
 
@@ -118,6 +120,9 @@ pub enum Ui {
     /// The microphone or sound was muted or unmuted.
     MuteChanged,
     Update(Update),
+    Shares(ShareView),
+    /// A new picture of the screen we watch.
+    Screen(Screen),
     /// Requests from the tray menu.
     Show,
     Toggle,
@@ -253,6 +258,8 @@ pub async fn run(
     let mut perm_names = perms::Names::new();
     let mut ban_list = Vec::new();
     let mut own = rights::Own::default();
+    let mut shares = Shares::new(ui.clone(), audio.clone());
+    let mut messages = 0u32;
     let mut transfers = Transfers::default();
     let mut shown = Vec::new();
     let mut file_list = Vec::new();
@@ -266,6 +273,7 @@ pub async fn run(
         Audio(tsproto_packets::packets::OutPacket),
         Uploaded(Result<String>),
         Transferred(u16, Result<()>),
+        Share(Vec<(Option<u16>, signal::Signal)>),
         Tick,
     }
 
@@ -277,6 +285,7 @@ pub async fn run(
             Some(u) = uploaded_rx.recv() => Step::Uploaded(u),
             // A cancelled transfer has nothing to say.
             Some(Ok((id, r))) = transfers.tasks.join_next() => Step::Transferred(id, r),
+            n = shares.next() => Step::Share(shares.note(n)),
             _ = tick.tick() => Step::Tick,
         };
         let mut refresh = None;
@@ -321,6 +330,7 @@ pub async fn run(
                     files.active.clear();
                     files.uploads.clear();
                     transfers.interrupted();
+                    shares.reset();
                     audio.disconnect();
                     audio.effect(Sound::Disconnected);
                     tracing::warn!(?reason, "Connection interrupted");
@@ -389,6 +399,9 @@ pub async fn run(
                     }
                 }
                 StreamItem::MessageEvent(msg) => {
+                    for (from, data) in signal::read(&msg) {
+                        shares.signal(from, data);
+                    }
                     bans::add(&mut ban_list, &msg);
                     if let Some((channel, path, _)) = &folder {
                         transfers::add(&mut file_list, &msg, (*channel, path));
@@ -511,6 +524,7 @@ pub async fn run(
                             }
                         }
                     }
+                    Cmd::Share(cmd) => shares.command(cmd),
                     Cmd::File(cmd, password) => match cmd {
                         FileCmd::List { channel, folder: path } => {
                             folder = Some((channel, path.clone(), password));
@@ -569,6 +583,15 @@ pub async fn run(
                     }
                 }
             }
+            Step::Share(list) => {
+                for (to, s) in list.into_iter().filter(|_| online) {
+                    messages += 1;
+                    for data in signal::pack(&s, messages) {
+                        let packet = signal::packet(to, &data);
+                        asks.insert(packet.send_with_result(&mut con)?.0, Ask::Plain);
+                    }
+                }
+            }
             Step::Tick => {
                 if dirty && online {
                     dirty = false;
@@ -578,6 +601,7 @@ pub async fn run(
                     away.store(me.is_some_and(|c| c.away.is_some()), Relaxed);
                     files.want_visible(&snap);
                     audio.forget_absent(&snap);
+                    shares.people(&snap);
                     ui(Ui::Snapshot(snap));
                 }
                 if online {
