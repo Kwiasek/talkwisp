@@ -2,7 +2,7 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
-## Unreleased
+## 0.14.0
 
 - Game overlay on Windows: a small window above the game shows who is talking, and clicks go through it. Switch it on in the settings; games need the borderless or windowed mode
 - Search: Ctrl+F finds people and channels, Ctrl+Shift+F finds messages in the open conversation, also the saved ones
