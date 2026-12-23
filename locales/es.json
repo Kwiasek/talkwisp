@@ -299,5 +299,10 @@
   "Echo cancellation on": "Cancelación de eco activada",
   "Echo cancellation off": "Cancelación de eco desactivada",
   "Hear whispers": "Oír susurros",
-  "Ignore whispers": "Ignorar susurros"
+  "Ignore whispers": "Ignorar susurros",
+  "Actions": "Acciones",
+  "Only what I am allowed to do": "Solo lo que puedo hacer",
+  "Show everything": "Mostrar todo",
+  "You may not send files to this channel": "No puedes enviar archivos a este canal",
+  "This folder is empty.": "Esta carpeta está vacía."
 }

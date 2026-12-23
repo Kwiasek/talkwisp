@@ -23,6 +23,7 @@ use crate::notices::{self, Cause, Change, Room};
 use crate::perms::{self, PermView};
 use crate::pictures::{self, Pic};
 use crate::update::Update;
+use crate::rights;
 use crate::sounds::Sound;
 use crate::transfers::{self, FileCmd, FileView, TransferView, Transfers};
 
@@ -251,6 +252,7 @@ pub async fn run(
     let mut files = Files::default();
     let mut perm_names = perms::Names::new();
     let mut ban_list = Vec::new();
+    let mut own = rights::Own::default();
     let mut transfers = Transfers::default();
     let mut shown = Vec::new();
     let mut file_list = Vec::new();
@@ -315,6 +317,7 @@ pub async fn run(
                 StreamItem::DisconnectedTemporarily(reason) => {
                     online = false;
                     asks.clear();
+                    own = rights::Own::default();
                     files.active.clear();
                     files.uploads.clear();
                     transfers.interrupted();
@@ -394,6 +397,9 @@ pub async fn run(
                         ui(Ui::Perms(id, list));
                     } else if matches!(msg, InMessage::PermList(_)) {
                         perm_names = perms::names(&msg);
+                        dirty = true;
+                    } else if own.add(&msg) {
+                        dirty = true;
                     }
                 }
                 StreamItem::FileDownload(handle, file) => {
@@ -566,7 +572,8 @@ pub async fn run(
             Step::Tick => {
                 if dirty && online {
                     dirty = false;
-                    let snap = snapshot(con.get_state()?);
+                    let mut snap = snapshot(con.get_state()?);
+                    snap.rights = own.rights(&perm_names);
                     let me = snap.clients.iter().find(|c| c.id == snap.own);
                     away.store(me.is_some_and(|c| c.away.is_some()), Relaxed);
                     files.want_visible(&snap);

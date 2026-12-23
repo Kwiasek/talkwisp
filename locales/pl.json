@@ -299,5 +299,10 @@
   "Echo cancellation on": "Tłumienie echa włączone",
   "Echo cancellation off": "Tłumienie echa wyłączone",
   "Hear whispers": "Słyszę szepty",
-  "Ignore whispers": "Ignoruję szepty"
+  "Ignore whispers": "Ignoruję szepty",
+  "Actions": "Czynności",
+  "Only what I am allowed to do": "Tylko to, co mi wolno",
+  "Show everything": "Pokazuj wszystko",
+  "You may not send files to this channel": "Nie możesz wysyłać plików na ten kanał",
+  "This folder is empty.": "Ten folder jest pusty."
 }

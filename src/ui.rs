@@ -32,7 +32,8 @@ use crate::audio::device_names;
 use crate::bans::BanView;
 use crate::core::Core;
 use crate::hotkeys::Action;
-use crate::model::{ChannelView, ClientView, Entry, Snapshot};
+use crate::rights::Rights;
+use crate::model::{ChannelCan, ChannelView, ClientCan, ClientView, Entry, Snapshot};
 use crate::notices::Room;
 use crate::perms::PermView;
 use crate::pictures::Pic;
@@ -123,6 +124,7 @@ pub struct Talkwisp {
     talking: HashSet<u16>,
     whispering: Vec<u16>,
     reply_to: Option<u16>,
+    show_all: bool,
     files: files::Files,
     rooms: Vec<ChatRoom>,
     room: RoomId,
@@ -172,6 +174,27 @@ type Cx<'a> = Context<'a, Talkwisp>;
 
 fn icon(name: &'static str, color: impl Into<Hsla>, size: f32) -> impl IntoElement {
     svg().path(name).size(px(size)).flex_none().text_color(color.into())
+}
+
+/// A person being dragged to another channel; drawn under the cursor.
+#[derive(Clone)]
+struct Dragged {
+    id: u16,
+    name: String,
+}
+
+impl Render for Dragged {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py(px(6.))
+            .rounded(r(10.))
+            .border_1()
+            .border_color(rgb(p().accent))
+            .bg(rgb(p().popup))
+            .text_color(rgb(p().ink))
+            .child(self.name.clone())
+    }
 }
 
 fn panel() -> Div {
@@ -441,6 +464,7 @@ impl Talkwisp {
             talking: HashSet::new(),
             whispering: Vec::new(),
             reply_to: None,
+            show_all: s.show_all,
             files: Default::default(),
             rooms: Vec::new(),
             room: RoomId::Channel,
@@ -1068,7 +1092,7 @@ impl Talkwisp {
                 .into_any_element();
         }
         let (id, name, locked) = (c.id, c.name.clone(), c.locked);
-        div()
+        let row = div()
             .id(("channel", i))
             .group("channel")
             .flex()
@@ -1106,8 +1130,86 @@ impl Talkwisp {
                 if e.click_count() == 2 {
                     this.join(id, name.clone(), locked, window, cx);
                 }
-            }))
-            .into_any_element()
+            }));
+        Self::drop_target(row, id, cx).into_any_element()
+    }
+
+    /// What we may do on this server.
+    fn rights(&self) -> Rights {
+        match &self.snap {
+            Some(s) if !self.show_all => s.rights,
+            _ => Rights::all(),
+        }
+    }
+
+    /// What we may do with a person; both the hints about them and our own permissions have to agree.
+    fn can(&self, c: &ClientView) -> ClientCan {
+        if self.show_all {
+            return ClientCan::default();
+        }
+        let r = self.rights();
+        ClientCan {
+            kick_server: c.can.kick_server && r.kick_server,
+            kick_channel: c.can.kick_channel && r.kick_channel,
+            ban: c.can.ban && r.ban,
+            shift: c.can.shift && r.shift,
+            ..c.can
+        }
+    }
+
+    /// Whether there is any group we could give this person or take away.
+    fn any_group(&self, c: &ClientView) -> bool {
+        let (Some(s), rights) = (&self.snap, self.rights()) else { return false };
+        let own = c.id == s.own;
+        s.server_groups.iter().any(|g| rights.server_group(g, c.server_groups.iter().any(|x| x.id == g.id), own))
+            || s.channel_groups.iter().any(|g| rights.set_channel_group(g, own))
+    }
+
+    /// Moves a person dropped on a channel; dropping ourselves means joining it.
+    fn drop_person(&mut self, id: u16, channel: u64, window: &mut Window, cx: &mut Cx) {
+        let Some(c) = self.client(id).filter(|c| c.channel != channel) else { return };
+        if self.me().is_some_and(|m| m.id == id) {
+            let Some((name, locked)) = self.channel(channel).map(|c| (c.name.clone(), c.locked)) else { return };
+            self.join(channel, name, locked, window, cx);
+        } else if self.can(c).shift {
+            self.admin(Admin::MoveClient { id, channel });
+        }
+    }
+
+    /// Lets a row or a card be dragged onto a channel, if we may move this person.
+    fn draggable(&self, c: &ClientView, d: Stateful<Div>) -> Stateful<Div> {
+        let own = self.snap.as_ref().is_some_and(|s| s.own == c.id);
+        if !own && !self.can(c).shift {
+            return d;
+        }
+        d.on_drag(Dragged { id: c.id, name: c.name.clone() }, |d, _, _, cx| cx.new(|_| d.clone()))
+    }
+
+    /// A place where a dragged person can be dropped.
+    fn drop_target(d: Stateful<Div>, channel: u64, cx: &mut Cx) -> Stateful<Div> {
+        d.drag_over::<Dragged>(|s, _, _, _| s.bg(p().soft()).text_color(rgb(p().link)))
+            .on_drop(cx.listener(move |this, d: &Dragged, window, cx| this.drop_person(d.id, channel, window, cx)))
+    }
+
+    fn channel_can(&self, id: u64) -> ChannelCan {
+        match self.channel(id) {
+            // The hints compare only the power needed by the channel, and it is often zero.
+            // Each change needs a permission of its own as well.
+            Some(c) if !self.show_all => {
+                let r = self.rights();
+                ChannelCan {
+                    modify: c.can.modify && r.edit_any(c.kind),
+                    delete: c.can.delete && r.delete(c.kind),
+                    perms: c.can.perms && r.set_perms,
+                    browse: c.can.browse && r.browse,
+                    download: c.can.download && r.download,
+                    upload: c.can.upload && r.upload,
+                    delete_file: c.can.delete_file && r.delete_file,
+                    new_folder: c.can.new_folder && r.new_folder,
+                }
+            }
+            _ => ChannelCan::all(true),
+        }
     }
 
     fn sidebar(&self, snap: &Snapshot, cx: &mut Cx) -> impl IntoElement {
@@ -1119,8 +1221,7 @@ impl Talkwisp {
                 let talking = self.talking.contains(&c.id);
                 let dot = if self.whispering.contains(&c.id) { p().info } else if talking { p().accent } else { p().faint };
                 let id = c.id;
-                rows.push(
-                    div()
+                let row = div()
                         .id(("person", c.id as usize))
                         .flex()
                         .items_center()
@@ -1137,9 +1238,8 @@ impl Talkwisp {
                         .child(self.badges(&c.badges, 15.))
                         .child(flags(c))
                         .on_click(cx.listener(move |this, _, window, cx| this.open_profile(id, window, cx)))
-                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| this.open_menu(menu::Target::Client(id), e.position, cx)))
-                        .into_any_element(),
-                );
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| this.open_menu(menu::Target::Client(id), e.position, cx)));
+                rows.push(Self::drop_target(self.draggable(c, row), ch.id, cx).into_any_element());
             }
         }
         panel()
@@ -1205,7 +1305,7 @@ impl Talkwisp {
                         .child(flags(c).absolute().top_2().right_2())
                         .on_click(cx.listener(move |this, _, window, cx| this.open_profile(id, window, cx)))
                         .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| this.open_menu(menu::Target::Client(id), e.position, cx)));
-                    motion::appear(("card-in", c.id as usize), 12., card)
+                    motion::appear(("card-in", c.id as usize), 12., self.draggable(c, card))
                 }),
             ),
         )
@@ -1735,6 +1835,14 @@ impl Talkwisp {
                         .on_click(cx.listener(|this, _, _, _| this.core.audio.effect(crate::sounds::Sound::Joined))),
                 )
             })
+            .child(heading(tr!("Actions")))
+            .child(div().flex().gap_1().children([(false, tr!("Only what I am allowed to do")), (true, tr!("Show everything"))].map(|(on, label)| {
+                chip(label, label, s.show_all == on).on_click(cx.listener(move |this, _, _, cx| {
+                    this.show_all = on;
+                    this.core.update_settings(true, |s| s.show_all = on);
+                    cx.notify();
+                }))
+            })))
             .child(heading(tr!("About")))
             .child(self.about_view(cx))
             .child(primary("done", tr!("Done")).on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))))

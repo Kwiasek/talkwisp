@@ -43,6 +43,8 @@ pub struct Settings {
     pub threshold_db: f32,
     pub mic_gain: f32,
     pub volume: f32,
+    /// Shows also the buttons for things the server does not allow.
+    pub show_all: bool,
     /// Removes the sound of the speakers from the microphone.
     pub echo_cancel: bool,
     /// Whether other people's whispers are heard.
@@ -110,6 +112,7 @@ impl Default for Settings {
             threshold_db: -42.0,
             mic_gain: 1.0,
             volume: 1.0,
+            show_all: false,
             echo_cancel: true,
             whispers: true,
             hotkeys: Hotkeys::default(),

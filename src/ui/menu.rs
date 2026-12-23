@@ -50,6 +50,7 @@ impl Talkwisp {
 
     fn client_items(&self, id: u16) -> Vec<Item> {
         let Some(c) = self.client(id) else { return Vec::new() };
+        let (can, rights) = (self.can(c), self.rights());
         let act = |label, act: Act| {
             let name = c.name.clone();
             item(label, move |this, w, cx| this.open_act(id, name.clone(), act, w, cx))
@@ -57,18 +58,26 @@ impl Talkwisp {
         let mut items = vec![item(tr!("Profile"), move |this, w, cx| this.open_profile(id, w, cx))];
         let me = self.me();
         if me.is_some_and(|m| m.id == id) {
-            items.push(item(tr!("Change avatar"), |this, _, cx| this.pick_avatar(cx)));
-            items.push(act(tr!("Change description"), Act::Describe));
+            if rights.avatar {
+                items.push(item(tr!("Change avatar"), |this, _, cx| this.pick_avatar(cx)));
+            }
+            if rights.describe_self {
+                items.push(act(tr!("Change description"), Act::Describe));
+            }
             return items;
         }
         let name = c.name.clone();
-        items.push(item(tr!("Send a message"), move |this, w, cx| this.write_to(id, name.clone(), w, cx)));
-        items.push(self.whisper_item(Target::Client(id)));
-        if c.can.poke {
+        if can.write {
+            items.push(item(tr!("Send a message"), move |this, w, cx| this.write_to(id, name.clone(), w, cx)));
+        }
+        if can.whisper {
+            items.push(self.whisper_item(Target::Client(id)));
+        }
+        if can.poke {
             items.push(act(tr!("Poke"), Act::Poke));
         }
         let mut manage = Vec::new();
-        if c.can.shift {
+        if can.shift {
             if let Some(channel) = me.map(|m| m.channel).filter(|ch| *ch != c.channel) {
                 manage.push(item(tr!("Move to my channel"), move |this, _, _| {
                     this.admin(Admin::MoveClient { id, channel })
@@ -76,15 +85,17 @@ impl Talkwisp {
             }
             manage.push(item(tr!("Move to channel…"), move |this, w, cx| this.open_section(id, Sub::Move, w, cx)));
         }
-        manage.push(item(tr!("Groups…"), move |this, w, cx| this.open_section(id, Sub::Groups, w, cx)));
+        if self.any_group(c) {
+            manage.push(item(tr!("Groups…"), move |this, w, cx| this.open_section(id, Sub::Groups, w, cx)));
+        }
         let mut remove = Vec::new();
-        if c.can.kick_channel {
+        if can.kick_channel {
             remove.push(act(tr!("Kick from channel…"), Act::KickChannel).danger());
         }
-        if c.can.kick_server {
+        if can.kick_server {
             remove.push(act(tr!("Kick from server…"), Act::KickServer).danger());
         }
-        if c.can.ban {
+        if can.ban {
             remove.push(act(tr!("Ban…"), Act::Ban).danger());
         }
         for group in [manage, remove] {
@@ -97,6 +108,7 @@ impl Talkwisp {
 
     fn channel_items(&self, id: u64) -> Vec<Item> {
         let Some(c) = self.channel(id) else { return Vec::new() };
+        let (can, rights) = (self.channel_can(id), self.rights());
         let mut items = Vec::new();
         if c.spacer.is_none() && self.me().is_some_and(|m| m.channel != id) {
             let (name, locked) = (c.name.clone(), c.locked);
@@ -104,16 +116,24 @@ impl Talkwisp {
         }
         items.push(item(tr!("Details and description"), move |this, _, cx| this.open_channel(id, cx)));
         if c.spacer.is_none() {
-            items.push(item(tr!("Files"), move |this, w, cx| this.open_files(id, "/".into(), w, cx)));
+            if can.browse {
+                items.push(item(tr!("Files"), move |this, w, cx| this.open_files(id, "/".into(), w, cx)));
+            }
             items.push(self.whisper_item(Target::Channel(id)));
         }
-        items.push(item(tr!("Permissions"), move |this, w, cx| this.open_perms(id, w, cx)));
-        if c.can.modify {
+        if rights.see_perms {
+            items.push(item(tr!("Permissions"), move |this, w, cx| this.open_perms(id, w, cx)));
+        }
+        if can.modify {
             items.push(item(tr!("Edit…"), move |this, w, cx| this.open_edit(Some(id), 0, w, cx)).split());
         }
-        items.push(item(tr!("Add subchannel…"), move |this, w, cx| this.open_edit(None, id, w, cx)));
-        items.push(item(tr!("New top-level channel…"), |this, w, cx| this.open_edit(None, 0, w, cx)));
-        if c.can.delete {
+        if rights.create_sub() {
+            items.push(item(tr!("Add subchannel…"), move |this, w, cx| this.open_edit(None, id, w, cx)));
+        }
+        if rights.create_any() {
+            items.push(item(tr!("New top-level channel…"), |this, w, cx| this.open_edit(None, 0, w, cx)));
+        }
+        if can.delete {
             items.push(item(tr!("Delete channel…"), move |this, _, cx| this.confirm_delete(id, cx)).danger().split());
         }
         items

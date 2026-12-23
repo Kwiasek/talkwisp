@@ -11,6 +11,7 @@ mod core;
 #[cfg(feature = "demo")]
 mod demo;
 mod echo;
+mod rights;
 mod transfers;
 mod hotkeys;
 mod model;

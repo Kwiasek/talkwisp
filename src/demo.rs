@@ -46,13 +46,13 @@ pub fn events() -> Vec<Ui> {
         id, depth, name: name.into(), topic: String::new(), locked: id == 3, spacer: None,
         icon: if id == 1 { 5000 } else { 0 }, kind: ChannelType::Permanent, codec: "Opus Voice", quality: 6,
         description: Some("[b]Rules[/b]\nBe kind. More: https://example.com/rules".into()),
-        max_clients: (id == 2).then_some(12), talk_power: 0, can: ChannelCan { modify: true, delete: true },
+        max_clients: (id == 2).then_some(12), talk_power: 0, can: ChannelCan::all(true),
     };
     let sp = |id, align, text: &str| ChannelView {
         spacer: Some(Spacer { align, text: text.into() }),
         ..ch(id, 0, "")
     };
-    let group = |id, name: &str, icon| Group { id, name: name.into(), icon };
+    let group = |id, name: &str, icon| Group { id, name: name.into(), icon, to_add: 50, to_remove: 50 };
     let admin = group(6, "Server Admin", 300);
     let member = group(7, "Regular", 5000);
     let cl = |id, channel, name: &str| ClientView {
@@ -97,6 +97,7 @@ pub fn events() -> Vec<Ui> {
             server_groups: vec![admin.clone(), member.clone()],
             channel_groups: vec![group(5, "Channel Admin", 100), group(6, "Operator", 200), group(7, "Voice", 600), group(8, "Guest", 0)],
             own: 1,
+            rights: crate::rights::Rights::all(),
             channels: vec![
                 ch(1, 0, "Lobby"), sp(8, 'c', "Talk"), talk, ch(3, 1, "Quiet corner"),
                 ch(4, 0, "A very long channel name that does not fit"), sp(9, '*', "-"), ch(5, 0, "AFK"),

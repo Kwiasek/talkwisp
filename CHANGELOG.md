@@ -2,6 +2,12 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## 0.9.1
+
+- Buttons and menu items for things the server does not allow you to do are hidden; “Show everything” in the settings brings them back
+- Groups: only those you may give or take away are listed, and everything updates as soon as your own groups change
+- People can be dragged onto another channel, if you may move them; dragging yourself joins the channel
+
 ## 0.9.0
 
 - Echo cancellation, on by default; it can be turned off in the settings
