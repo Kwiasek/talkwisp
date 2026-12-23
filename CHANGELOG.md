@@ -2,7 +2,7 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
-## Unreleased
+## 0.11.1
 
 - Text can be selected with the mouse and copied with Ctrl+C: messages, descriptions, the identity, details of people and servers, and bans
 - Keyboard shortcuts inside the window work even when no text field is active
