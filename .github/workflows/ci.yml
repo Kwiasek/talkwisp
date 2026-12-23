@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y $(cat packaging/linux/build-packages.txt) xvfb x11-utils imagemagick mesa-vulkan-drivers dbus-x11
+      - run: sudo apt-get update && sudo apt-get install -y $(cat packaging/linux/build-packages.txt) xvfb x11-apps x11-utils imagemagick mesa-vulkan-drivers dbus-x11 fonts-noto-core
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
       - run: cargo build --locked --features demo

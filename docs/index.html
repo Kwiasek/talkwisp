@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Talkwisp, a light client for TeamSpeak 3 servers</title>
+<meta name="description" content="A free, open source voice chat client for TeamSpeak 3 servers on Windows and Linux.">
+<meta property="og:title" content="Talkwisp">
+<meta property="og:description" content="A free, open source voice chat client for TeamSpeak 3 servers on Windows and Linux.">
+<meta property="og:image" content="https://kwiasek.github.io/talkwisp/main.png">
+<meta property="og:url" content="https://kwiasek.github.io/talkwisp/">
+<link rel="canonical" href="https://kwiasek.github.io/talkwisp/">
+<link rel="icon" id="favicon" type="image/svg+xml" href="icon.svg">
+<style>
+/* The same pairs of background and accent as in src/ui/look.rs. */
+:root { --bg:#eef3f2; --raised:#fff; --ink:#14211e; --muted:#4b5d58; --accent:#0f8f74; --strong:#0a6b57; --on:#fff; --tile:#fff; --round:22px; color-scheme:light }
+[data-theme=green] { --bg:#0b1a18; --raised:#152a26; --ink:#eef8f5; --muted:#a5bab4; --accent:#7ee6c8; --strong:#7ee6c8; --on:#0b1a18; --tile:#152321; color-scheme:dark }
+[data-theme=blue] { --bg:#0b1526; --raised:#15233a; --ink:#eef4fc; --muted:#a6b5ca; --accent:#74b4ff; --strong:#74b4ff; --on:#0b1526; --tile:#151e2f; color-scheme:dark }
+[data-theme=violet] { --bg:#170f26; --raised:#271b3d; --ink:#f5f0fd; --muted:#b9abd0; --accent:#c0a0ff; --strong:#c0a0ff; --on:#170f26; --tile:#20192f; color-scheme:dark }
+[data-theme=custom] { --bg:#1c1512; --raised:#30241d; --ink:#fbf3ee; --muted:#c4b2a7; --accent:#ff9f5a; --strong:#ff9f5a; --on:#1c1512; --tile:#251e1b; color-scheme:dark }
+[data-theme=legacy-light] { --bg:#e9ebee; --raised:#fff; --ink:#1b2027; --muted:#505966; --accent:#2b6cb0; --strong:#23588f; --on:#fff; --tile:#fff; --round:4px; color-scheme:light }
+[data-theme=legacy-dark] { --bg:#26282c; --raised:#34373d; --ink:#f1f3f5; --muted:#b4bac2; --accent:#6ba3e0; --strong:#8bbaf0; --on:#1b1d20; --tile:#2f3135; --round:4px; color-scheme:dark }
+
+* { box-sizing:border-box }
+body { margin:0; background:var(--bg); color:var(--ink); font:1.0625rem/1.6 "Segoe UI Variable Text","Segoe UI",system-ui,"Cantarell","Noto Sans",sans-serif; transition:background-color .3s, color .3s }
+.page { width:min(1120px, 100% - 2.5rem); margin-inline:auto }
+a { color:var(--strong); text-underline-offset:.2em }
+:focus-visible { outline:3px solid var(--accent); outline-offset:3px; border-radius:4px }
+h1, h2, h3 { font-family:"Segoe UI Variable Display","Segoe UI",system-ui,"Cantarell","Noto Sans",sans-serif; text-wrap:balance; margin:0 }
+h1 { font-size:clamp(2.6rem, 7.2vw, 5.4rem); line-height:1; letter-spacing:-.035em; font-weight:650; max-width:12ch }
+h2 { font-size:clamp(1.7rem, 3.4vw, 2.5rem); line-height:1.12; letter-spacing:-.02em; font-weight:650 }
+h3 { font-size:1.125rem; font-weight:650 }
+p { margin:.4rem 0 0; max-width:62ch }
+.muted { color:var(--muted) }
+
+.top { display:flex; align-items:center; gap:.7rem; padding:1.4rem 0 }
+.top strong { font-size:1.2rem; margin-right:auto }
+.mark { width:40px; height:40px; flex:none }
+.mark .tile { fill:var(--tile) } .mark .bars { fill:var(--accent) }
+.top a { color:inherit }
+.top button { font:inherit; color:inherit; background:none; border:0; padding:.4rem .6rem; text-decoration:underline; text-underline-offset:.2em; cursor:pointer }
+
+.hero { padding:clamp(2.5rem, 7vw, 5.5rem) 0 clamp(2rem, 4vw, 3rem) }
+.hero .lead { font-size:1.3rem; line-height:1.5; margin-top:1.5rem; max-width:46ch }
+.get { display:flex; flex-wrap:wrap; align-items:center; gap:.8rem 1.6rem; margin-top:2rem }
+.button { display:inline-block; background:var(--strong); color:var(--on); font-weight:600; font-size:1.125rem; text-decoration:none; padding:.85rem 1.6rem; border-radius:calc(var(--round) * .7) }
+.button:hover { filter:brightness(1.1) }
+
+.themes { display:flex; flex-wrap:wrap; gap:.35rem; margin:0 0 1rem; padding:0; border:0 }
+.themes legend { padding:0; margin-bottom:.6rem }
+.themes label { display:flex; align-items:center; gap:.55rem; padding:.45rem .85rem; border-radius:calc(var(--round) * .5); cursor:pointer; color:var(--muted) }
+.themes label:hover { color:var(--ink) }
+.themes label:has(:checked) { background:var(--raised); color:var(--ink) }
+.themes label:has(:focus-visible) { outline:3px solid var(--accent) }
+.themes input { position:absolute; opacity:0; pointer-events:none }
+.dot { width:20px; height:20px; border-radius:50%; border:6px solid var(--b); background:var(--a); box-shadow:0 0 0 1px #8888 }
+.shot { display:block; width:100%; height:auto; aspect-ratio:1475 / 950; border-radius:calc(var(--round) * .8); box-shadow:0 0 0 1px color-mix(in srgb, var(--ink) 18%, transparent) }
+
+section { padding-top:clamp(4rem, 9vw, 7.5rem) }
+.split { display:grid; grid-template-columns:minmax(0, 5fr) minmax(0, 7fr); gap:2rem clamp(2rem, 6vw, 5rem) }
+.facts { display:grid; gap:1.6rem; margin:0 }
+.facts dt { font-weight:650 } .facts dd { margin:.15rem 0 0; color:var(--muted); max-width:58ch }
+.doors { list-style:none; margin:0; padding:.6rem; background:var(--raised); border-radius:var(--round) }
+.doors li { display:flex; align-items:center; gap:1rem; padding:.7rem .9rem }
+.doors svg { width:26px; height:26px; flex:none; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
+.doors b { font-weight:600; display:block } .doors span { color:var(--muted) }
+.open { color:var(--strong) } .key { color:light-dark(#8a6100, #ecc979) } .no { color:light-dark(#b23c26, #ff8d72) }
+
+table { border-collapse:collapse; width:100%; margin-top:1.8rem }
+th, td { text-align:left; vertical-align:top; padding:1rem 1rem 1rem 0; border-top:1px solid color-mix(in srgb, var(--ink) 18%, transparent) }
+th { font-weight:650; width:32% }
+td code { display:block; margin-top:.3rem; color:var(--muted) }
+code { font:.92em/1.5 "Cascadia Mono",Consolas,ui-monospace,monospace; overflow-wrap:anywhere }
+footer { margin-top:clamp(4rem, 9vw, 7rem); padding:2rem 0 3rem; color:var(--muted); font-size:.97rem }
+footer p { max-width:75ch }
+@media (max-width:760px) { .split { grid-template-columns:minmax(0, 1fr) } .top .link { display:none } th, td { display:block; width:auto } td { border:0; padding-top:0 } th { padding-bottom:.2rem } }
+@media (prefers-reduced-motion:reduce) { * { transition:none !important } }
+</style>
+</head>
+<body>
+<div class="page">
+<header class="top">
+  <svg class="mark" viewBox="0 0 256 256" aria-hidden="true"><rect class="tile" x="8" y="8" width="240" height="240" rx="56"/><g class="bars"><rect x="51" y="94" width="19" height="69" rx="9.5"/><rect x="85" y="64" width="19" height="129" rx="9.5"/><rect x="119" y="44" width="19" height="169" rx="9.5"/><rect x="153" y="77" width="19" height="103" rx="9.5"/><rect x="187" y="101" width="19" height="55" rx="9.5"/></g></svg>
+  <strong>Talkwisp</strong>
+  <a class="link" href="#download" data-pl="Pobierz">Download</a>
+  <a class="link" href="https://github.com/Kwiasek/talkwisp" data-pl="Kod źródłowy">Source code</a>
+  <button type="button" id="language" lang="pl">Polski</button>
+</header>
+
+<main>
+<div class="hero">
+  <h1 data-pl="Głos na serwerach TeamSpeak 3">Voice for TeamSpeak 3 servers</h1>
+  <p class="lead muted" data-pl="Mały, darmowy program z głosem, czatem i narzędziami administratora. Bez przeglądarki w środku.">A small, free program with voice, chat and the tools an administrator needs. No web browser inside.</p>
+  <div class="get">
+    <a class="button" id="main-download" href="https://github.com/Kwiasek/talkwisp/releases/latest" data-pl="Pobierz na Windows">Download for Windows</a>
+    <a href="#download" data-pl="Wszystkie systemy i pliki">All systems and files</a>
+  </div>
+</div>
+
+<fieldset class="themes">
+  <legend data-pl="Wybierz motyw. Program zmienia się tak samo, razem z ikoną na pasku zadań.">Pick a theme. The program changes the same way, down to its taskbar icon.</legend>
+  <label><input type="radio" name="theme" value="light"><i class="dot" style="--b:#eef3f2;--a:#0f8f74"></i><span data-pl="Jasny">Light</span></label>
+  <label><input type="radio" name="theme" value="green"><i class="dot" style="--b:#0b1a18;--a:#7ee6c8"></i><span data-pl="Zielony">Green</span></label>
+  <label><input type="radio" name="theme" value="blue"><i class="dot" style="--b:#0b1526;--a:#74b4ff"></i><span data-pl="Niebieski">Blue</span></label>
+  <label><input type="radio" name="theme" value="violet"><i class="dot" style="--b:#170f26;--a:#c0a0ff"></i><span data-pl="Fioletowy">Violet</span></label>
+  <label><input type="radio" name="theme" value="legacy-light"><i class="dot" style="--b:#e9ebee;--a:#2b6cb0"></i><span>Legacy light</span></label>
+  <label><input type="radio" name="theme" value="legacy-dark"><i class="dot" style="--b:#26282c;--a:#6ba3e0"></i><span>Legacy dark</span></label>
+  <label><input type="radio" name="theme" value="custom"><i class="dot" style="--b:#1c1512;--a:#ff9f5a"></i><span data-pl="Własny">Your own</span></label>
+</fieldset>
+<img class="shot" id="shot" src="light.jpg" width="1475" height="950" alt="The Talkwisp window: a list of channels and people on the left, the people in your channel and the chat on the right, and mute buttons at the bottom." data-pl-alt="Okno Talkwispa: po lewej lista kanałów i osób, po prawej osoby na Twoim kanale i czat, a na dole przyciski wyciszania.">
+
+<section class="split">
+  <div>
+    <h2 data-pl="Widzisz, które kanały są otwarte">See which channels are open to you</h2>
+    <p class="muted" data-pl="Ikona przy kanale mówi, co się stanie, zanim klikniesz. Hasło wpisujesz raz, a program je zapamięta.">The icon next to a channel tells you what will happen before you click. You type a password once and the program remembers it.</p>
+  </div>
+  <ul class="doors">
+    <li><svg class="open" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 20.5h17M6.5 20.5V4.5l8-1.5v17.5M14.5 5.5h3v15M11.5 11.8v.6"/></svg><div><b data-pl="Otwarty">Open</b><span data-pl="Dwuklik i jesteś w środku.">Double-click and you are in.</span></div></li>
+    <li><svg class="key" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><div><b data-pl="Na hasło">Password</b><span data-pl="Program zapyta o nie za pierwszym razem.">The program asks for it the first time.</span></div></li>
+    <li><svg class="no" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 19.5c.5-4 3-6 6.5-6s6 2 6.500 6M17 8.500l4.500 4.500M21.500 8.500 17 13"/></svg><div><b data-pl="Pełny">Full</b><span data-pl="Limit osób jest wyczerpany.">The user limit has been reached.</span></div></li>
+    <li><svg class="no" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/></svg><div><b data-pl="Zamknięty">Not allowed</b><span data-pl="Serwer wymaga uprawnień, których nie masz.">The server wants a permission you do not have.</span></div></li>
+  </ul>
+</section>
+
+<section class="split">
+  <h2 data-pl="Do rozmowy i do pilnowania serwera">For talking, and for looking after a server</h2>
+  <dl class="facts">
+    <div><dt data-pl="Głos">Voice</dt><dd data-pl="Aktywacja głosem albo „naciśnij i mów”, osobna głośność dla każdej osoby i dźwięki, gdy ktoś wchodzi lub wychodzi.">Voice activation or push to talk, a separate volume for each person, and sounds when someone comes or goes.</dd></div>
+    <div><dt data-pl="Skróty klawiszowe">Hotkeys</dt><dd data-pl="Wyciszysz się bez wychodzenia z gry. Zadziała klawisz, kombinacja albo boczny przycisk myszy.">Mute yourself without leaving a game, with a key, a combination or a side mouse button.</dd></div>
+    <div><dt data-pl="Czat">Chat</dt><dd data-pl="Na kanale, na całym serwerze i prywatnie. Linki otwierają się jednym kliknięciem, a zaczepki zostają w rozmowie.">In the channel, on the whole server and in private. Links open with one click, and pokes stay in the conversation.</dd></div>
+    <div><dt data-pl="Administracja">Administration</dt><dd data-pl="Przenoszenie, wyrzucanie, bany i ich zdejmowanie, grupy, kanały, uprawnienia i ustawienia serwera.">Moving, kicking, banning and unbanning, groups, channels, permissions and server settings.</dd></div>
+    <div><dt data-pl="Języki">Languages</dt><dd>English, Polski, Deutsch, Français, Español, Українська</dd></div>
+  </dl>
+</section>
+
+<section id="download">
+  <h2 data-pl="Pobierz Talkwispa">Download Talkwisp</h2>
+  <p class="muted" id="version" data-pl="Pliki są w najnowszym wydaniu na GitHubie.">The files are in the latest release on GitHub.</p>
+  <table>
+    <tr><th scope="row">Windows 10, 11</th><td><a data-file="-setup.exe" href="https://github.com/Kwiasek/talkwisp/releases/latest" data-pl="Instalator">Installer</a> <span class="muted" data-pl="(aktualizuje się z poziomu ustawień)">(updates itself from the settings)</span><br><a data-file="-windows-portable.zip" href="https://github.com/Kwiasek/talkwisp/releases/latest" data-pl="Wersja bez instalacji">Portable version</a></td></tr>
+    <tr><th scope="row">Debian, Ubuntu, Mint</th><td><a data-file=".deb" href="https://github.com/Kwiasek/talkwisp/releases/latest" data-pl="Paczka deb">deb package</a><code>sudo apt install ./talkwisp_*_amd64.deb</code></td></tr>
+    <tr><th scope="row">Fedora, openSUSE</th><td><a data-file=".rpm" href="https://github.com/Kwiasek/talkwisp/releases/latest" data-pl="Paczka rpm">rpm package</a><code>sudo dnf install ./talkwisp-*.x86_64.rpm</code></td></tr>
+    <tr><th scope="row" data-pl="Inne systemy Linux">Other Linux systems</th><td><a data-file=".tar.gz" href="https://github.com/Kwiasek/talkwisp/releases/latest" data-pl="Archiwum tar.gz">tar.gz archive</a></td></tr>
+  </table>
+</section>
+
+<section class="split">
+  <h2 data-pl="Zanim zaczniesz">Before you start</h2>
+  <dl class="facts">
+    <div><dt data-pl="Windows może ostrzec przed instalatorem">Windows may warn about the installer</dt><dd data-pl="Nie jest podpisany cyfrowo. Plik możesz porównać z SHA256SUMS.txt z tego samego wydania.">It is not signed. You can compare the file with SHA256SUMS.txt from the same release.</dd></div>
+    <div><dt data-pl="Serwer zobaczy Cię jako nową osobę">The server sees you as a new person</dt><dd data-pl="Talkwisp ma własną tożsamość. Poproś administratora o swoją grupę albo użyj klucza uprawnień.">Talkwisp has its own identity. Ask an administrator for your group or use a privilege key.</dd></div>
+    <div><dt data-pl="Załóż słuchawki">Wear headphones</dt><dd data-pl="Program nie tłumi echa.">The program does not cancel echo.</dd></div>
+    <div><dt data-pl="Linux potrzebuje Vulkana">Linux needs Vulkan</dt><dd data-pl="Skróty poza oknem programu działają na X11, a na Waylandzie tylko częściowo.">Hotkeys outside the window work on X11 and only partly on Wayland.</dd></div>
+  </dl>
+</section>
+</main>
+
+<footer>
+  <p><span data-pl="Autor:">Made by</span> <a href="https://github.com/Kwiasek">Kwiasek</a>. <span data-pl="Kod jest otwarty, na licencji MIT lub Apache-2.0.">Open source under MIT or Apache-2.0.</span> <a href="https://github.com/Kwiasek/talkwisp/issues" data-pl="Zgłoś problem">Report a problem</a></p>
+  <p data-pl="Niezależny projekt, niezwiązany z TeamSpeak Systems GmbH. TeamSpeak to znak towarowy tej firmy.">An independent project, not affiliated with TeamSpeak Systems GmbH, which owns the TeamSpeak trademark.</p>
+</footer>
+</div>
+
+<script>
+const root = document.documentElement, $ = s => document.querySelector(s), $$ = s => document.querySelectorAll(s);
+const store = { get(k) { try { return localStorage.getItem(k) } catch { return null } }, set(k, v) { try { localStorage.setItem(k, v) } catch {} } };
+
+// Theme
+function theme(name) {
+  root.dataset.theme = name;
+  $('#shot').src = name + '.jpg';
+  const css = getComputedStyle(root), svg = $('.mark').cloneNode(true);
+  svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  svg.querySelector('.tile').setAttribute('fill', css.getPropertyValue('--tile').trim());
+  svg.querySelector('.bars').setAttribute('fill', css.getPropertyValue('--accent').trim());
+  $('#favicon').href = 'data:image/svg+xml,' + encodeURIComponent(svg.outerHTML);
+}
+const themes = [...$$('[name=theme]')].map(i => i.value);
+const first = themes.includes(store.get('theme')) ? store.get('theme') : matchMedia('(prefers-color-scheme: dark)').matches ? 'green' : 'light';
+$(`[value=${first}]`).checked = true;
+theme(first);
+$('.themes').addEventListener('change', e => { theme(e.target.value); store.set('theme', e.target.value) });
+
+// Language
+const english = new Map([...$$('[data-pl]')].map(e => [e, e.textContent])), alt = $('#shot').alt;
+let polish = false, release = null;
+const linux = /Linux|X11/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
+function language(pl) {
+  polish = pl;
+  root.lang = pl ? 'pl' : 'en';
+  for (const [e, text] of english) e.textContent = pl ? e.dataset.pl : text;
+  $('#shot').alt = pl ? $('#shot').dataset.plAlt : alt;
+  $('#language').textContent = pl ? 'English' : 'Polski';
+  $('#language').lang = pl ? 'en' : 'pl';
+  if (linux) $('#main-download').textContent = pl ? 'Pobierz na Linuksa' : 'Download for Linux';
+  if (release) $('#version').textContent = (pl ? 'Najnowsza wersja: ' : 'Latest version: ') + release;
+}
+language((store.get('language') ?? navigator.language).startsWith('pl'));
+$('#language').addEventListener('click', () => { language(!polish); store.set('language', polish ? 'pl' : 'en') });
+if (linux) $('#main-download').href = '#download';
+
+// Direct links to the files; without an answer the links lead to the release page.
+fetch('https://api.github.com/repos/Kwiasek/talkwisp/releases/latest').then(r => r.ok ? r.json() : null).then(r => {
+  if (!r) return;
+  for (const a of $$('[data-file]')) {
+    const file = r.assets.find(f => f.name.endsWith(a.dataset.file));
+    if (file) a.href = file.browser_download_url;
+  }
+  if (!linux) $('#main-download').href = $('[data-file="-setup.exe"]').href;
+  release = r.tag_name.replace(/^v/, '');
+  language(polish);
+}).catch(() => {});
+</script>
+</body>
+</html>
