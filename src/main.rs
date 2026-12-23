@@ -68,12 +68,35 @@ fn window_icon() -> Option<Arc<image::RgbaImage>> {
     image::RgbaImage::from_raw(64, 64, pixels).map(Arc::new)
 }
 
+/// Writes warnings and crashes to `talkwisp.log` next to the settings.
+/// With `RUST_LOG` set they go to the terminal instead.
+fn start_log() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env();
+    let file = filter.is_err().then(|| core::data_dir().and_then(|dir| open_log(&dir)).ok()).flatten();
+    let log = tracing_subscriber::fmt().with_env_filter(filter.unwrap_or_else(|_| "warn,talkwisp=info".into()));
+    match file {
+        Some(file) => log.with_ansi(false).with_writer(std::sync::Mutex::new(file)).init(),
+        None => log.init(),
+    }
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!("{info}");
+        usual(info);
+    }));
+    tracing::info!("Talkwisp {} started", env!("CARGO_PKG_VERSION"));
+}
+
+fn open_log(dir: &std::path::Path) -> anyhow::Result<std::fs::File> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join("talkwisp.log");
+    if path.metadata().is_ok_and(|m| m.len() > 512 << 10) {
+        std::fs::rename(&path, dir.join("talkwisp.old.log"))?;
+    }
+    Ok(std::fs::OpenOptions::new().create(true).append(true).open(path)?)
+}
+
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
-        )
-        .init();
+    start_log();
     let (tx, rx) = mpsc::unbounded();
     let core = core::Core::new(Arc::new(move |event| {
         let _ = tx.unbounded_send(event);

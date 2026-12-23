@@ -22,7 +22,7 @@ struct Running {
 }
 
 /// The folder with the settings and the identity.
-fn data_dir() -> anyhow::Result<PathBuf> {
+pub fn data_dir() -> anyhow::Result<PathBuf> {
     if let Some(dir) = std::env::var_os("TALKWISP_DATA") {
         return Ok(dir.into());
     }

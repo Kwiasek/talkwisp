@@ -2,6 +2,11 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## 0.8.1
+
+- Fixed: changing the microphone or the speakers while connected could freeze the program
+- Warnings and crashes are written to `talkwisp.log` next to the settings
+
 ## 0.8.0
 
 The first public release. The program used to be called Szept; on Windows its settings,

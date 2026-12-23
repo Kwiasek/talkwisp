@@ -189,9 +189,14 @@ fn device_loop(shared: Arc<Shared>, rx: std_mpsc::Receiver<Cmd>, on_error: impl 
                 retry_at = Instant::now();
             }
             Ok(Cmd::Configure) => {
-                let c = shared.config.lock().unwrap();
-                let wanted = (c.input_device.clone(), c.output_device.clone());
+                // Closing a stream waits for its callback, which reads the settings,
+                // so the lock must not be held here.
+                let wanted = {
+                    let c = shared.config.lock().unwrap();
+                    (c.input_device.clone(), c.output_device.clone())
+                };
                 if wanted != opened {
+                    tracing::info!("Changing the audio devices");
                     (input, output) = (None, None);
                     reported = false;
                     retry_at = Instant::now();
@@ -651,5 +656,37 @@ mod tests {
     fn real_named_device() {
         let name = device_names().1.into_iter().next();
         real(true, true, name);
+    }
+
+    /// Changing a device closes streams whose callbacks read the settings.
+    #[test]
+    #[ignore = "needs speakers and a microphone"]
+    fn real_change_devices() {
+        let (inputs, outputs) = device_names();
+        let mut s = Settings::default();
+        s.mode = VoiceMode::Always;
+        let audio = Audio::start(s.clone(), |e| println!("ERROR {e}"));
+        let (tx, mut rx) = mpsc::channel(5000);
+        audio.connect(tx);
+        std::thread::sleep(Duration::from_millis(1000));
+        let (done, finished) = std_mpsc::channel();
+        std::thread::spawn(move || {
+            for i in 0..12 {
+                s.input_device = inputs.get(i % (inputs.len() + 1)).cloned();
+                s.output_device = outputs.get(i / 2 % (outputs.len() + 1)).cloned();
+                audio.configure(s.clone());
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            (s.input_device, s.output_device) = (None, None);
+            audio.configure(s);
+            std::thread::sleep(Duration::from_millis(1500));
+            while rx.try_recv().is_ok() {}
+            std::thread::sleep(Duration::from_millis(1000));
+            let sent = std::iter::from_fn(|| rx.try_recv().ok()).count();
+            let _ = done.send((sent, audio.shared.output_ok.load(Relaxed)));
+        });
+        let (sent, speakers) = finished.recv_timeout(Duration::from_secs(25)).expect("the program froze");
+        println!("voice packets {sent} of about 50, speakers {speakers}");
+        assert!(sent > 40 && speakers);
     }
 }
