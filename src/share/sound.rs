@@ -89,4 +89,41 @@ mod tests {
             assert!(packets > 10 && loudest > 0.001);
         }
     }
+
+    /// Talkwisp's own sound must not come back to the people who are talking.
+    /// Listening to this program alone proves that it was really playing.
+    #[test]
+    #[ignore]
+    fn real_own_sound_is_left_out() {
+        use crate::{audio::Audio, settings::Settings, sounds::Sound};
+        let audio = Audio::start(Settings::default(), |e| println!("{e}"));
+        let (sink, _keep) = tokio::sync::mpsc::channel(10);
+        audio.connect(sink);
+        std::thread::sleep(Duration::from_millis(1500));
+        let listen = |process: Option<u32>| {
+            std::thread::spawn(move || {
+                let (stop, begin) = (Arc::new(AtomicBool::new(false)), Instant::now());
+                let mut opus = audiopus::coder::Decoder::new(SampleRate::Hz48000, Channels::Stereo).unwrap();
+                let mut loudest = 0.0f32;
+                let s = stop.clone();
+                run(process, stop, |p| {
+                    let mut pcm = vec![0.0f32; FRAME];
+                    opus.decode_float(Some((&p[..]).try_into().unwrap()), (&mut pcm[..]).try_into().unwrap(), false).unwrap();
+                    loudest = pcm.iter().fold(loudest, |m, x| m.max(x.abs()));
+                    s.store(begin.elapsed() > Duration::from_secs(4), Relaxed);
+                })
+                .unwrap();
+                loudest
+            })
+        };
+        let (own, others) = (listen(Some(std::process::id())), listen(None));
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(900));
+            audio.effect(Sound::Connected);
+        }
+        let (own, others) = (own.join().unwrap(), others.join().unwrap());
+        println!("own program {own:.4}, everything else {others:.4}");
+        assert!(own > 0.01, "nothing was played");
+        assert!(others < own / 20.0, "own sound is shared (or something else was playing)");
+    }
 }
