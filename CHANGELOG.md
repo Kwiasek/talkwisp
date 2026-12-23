@@ -2,7 +2,7 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
-## Unreleased
+## 0.13.0
 
 - Chat history: messages from the channel, the server and private conversations are saved on this computer and shown again after connecting. It can be switched off or deleted in the settings
 - Friends: add a person from their menu or profile, and Talkwisp tells you when they come to the server. The heart above the channel list shows who is here and where
