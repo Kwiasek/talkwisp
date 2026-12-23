@@ -15,6 +15,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-about
@@ -36,10 +38,14 @@ jobs:
           & $iscc "/DVersion=$env:VERSION" "/DExe=$PWD\target\release\talkwisp.exe" packaging\windows\talkwisp.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Try the installer
+        timeout-minutes: 10
         shell: pwsh
         run: |
           function Run($file, $options) {
-            $p = Start-Process $file $options -PassThru -Wait
+            # Not -Wait: it would also wait for the program that the installer starts.
+            $p = Start-Process $file $options -PassThru
+            $null = $p.Handle
+            if (-not $p.WaitForExit(120000)) { throw "$file did not finish" }
             if ($p.ExitCode) { throw "$file ended with $($p.ExitCode)" }
           }
           $setup = "dist\Talkwisp-$env:VERSION-setup.exe"
@@ -74,6 +80,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y $(cat packaging/linux/build-packages.txt) desktop-file-utils rpm
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-about,cargo-deb,cargo-generate-rpm
