@@ -214,6 +214,7 @@ impl Core {
         let previous = self.session.lock().unwrap().take();
         let (audio, store, ui, away) =
             (self.audio.clone(), self.store.clone(), self.ui.clone(), self.away.clone());
+        let server = address.clone();
         let task = self.rt.spawn(async move {
             if let Some(p) = previous {
                 let _ = p.tx.send(Cmd::Disconnect);
@@ -241,6 +242,9 @@ impl Core {
             .await;
             audio.disconnect();
             let detail = result.err().map(|e| format!("{e:#}")).unwrap_or_default();
+            if !detail.is_empty() {
+                tracing::warn!(%server, reason = %detail, "Disconnected");
+            }
             ui(Ui::Status(State::Offline, detail));
         });
         *self.session.lock().unwrap() = Some(Running { tx, task });
