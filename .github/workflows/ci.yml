@@ -12,7 +12,7 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
@@ -22,12 +22,12 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
       - run: cargo build --release --locked
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: talkwisp-windows-trial
           path: |
@@ -39,14 +39,14 @@ jobs:
   linux:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y $(cat packaging/linux/build-packages.txt)
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
       - run: cargo test --locked
       - run: cargo build --locked --features demo
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-demo
           path: target/debug/talkwisp
@@ -55,14 +55,14 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y $(cat packaging/linux/build-packages.txt)
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
       - run: cargo build --release --locked
       - run: mkdir trial && tar -czf trial/talkwisp-linux-trial.tar.gz LICENSE-MIT LICENSE-APACHE -C target/release talkwisp
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: talkwisp-linux-trial
           path: trial
@@ -74,15 +74,15 @@ jobs:
     needs: linux
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y xvfb x11-apps x11-utils imagemagick mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0 libasound2t64 dbus-x11 fonts-noto-core
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: linux-demo
           path: demo
       - run: chmod +x demo/talkwisp
       - run: xvfb-run -a -s "-screen 0 1280x860x24" dbus-run-session bash packaging/linux/smoke.sh demo/talkwisp
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: linux-window
