@@ -40,11 +40,13 @@ p { margin:.4rem 0 0; max-width:62ch }
 .top a { color:inherit }
 .top button { font:inherit; color:inherit; background:none; border:0; padding:.4rem .6rem; text-decoration:underline; text-underline-offset:.2em; cursor:pointer }
 
-.hero { padding:clamp(2.5rem, 7vw, 5.5rem) 0 clamp(2rem, 4vw, 3rem) }
+.hero { position:relative; display:grid; grid-template-columns:minmax(0, 3fr) minmax(0, 2fr); align-items:center; gap:2rem; padding:clamp(2.5rem, 7vw, 5.5rem) 0 clamp(2rem, 4vw, 3rem) }
+.voice { display:block; width:100%; height:clamp(200px, 30vw, 380px); touch-action:pan-y }
 .hero .lead { font-size:1.3rem; line-height:1.5; margin-top:1.5rem; max-width:46ch }
 .get { display:flex; flex-wrap:wrap; align-items:center; gap:.8rem 1.6rem; margin-top:2rem }
 .button { display:inline-block; background:var(--strong); color:var(--on); font-weight:600; font-size:1.125rem; text-decoration:none; padding:.85rem 1.6rem; border-radius:calc(var(--round) * .7) }
-.button:hover { filter:brightness(1.1) }
+.button { transition:transform .15s, background-color .3s }
+.button:hover { filter:brightness(1.1) } .button:active { transform:scale(.97) }
 
 .themes { display:flex; flex-wrap:wrap; gap:.35rem; margin:0 0 1rem; padding:0; border:0 }
 .themes legend { padding:0; margin-bottom:.6rem }
@@ -73,8 +75,15 @@ td code { display:block; margin-top:.3rem; color:var(--muted) }
 code { font:.92em/1.5 "Cascadia Mono",Consolas,ui-monospace,monospace; overflow-wrap:anywhere }
 footer { margin-top:clamp(4rem, 9vw, 7rem); padding:2rem 0 3rem; color:var(--muted); font-size:.97rem }
 footer p { max-width:75ch }
-@media (max-width:760px) { .split { grid-template-columns:minmax(0, 1fr) } .top .link { display:none } th, td { display:block; width:auto } td { border:0; padding-top:0 } th { padding-bottom:.2rem } }
-@media (prefers-reduced-motion:reduce) { * { transition:none !important } }
+.doors svg { transition:transform .3s cubic-bezier(.2, .8, .2, 1) }
+.doors li:hover .open { transform:perspective(60px) rotateY(-28deg) }
+.doors li:hover .key { animation:shake .4s } .doors li:hover .no { transform:scale(1.15) }
+@keyframes shake { 25% { transform:translateX(-3px) } 50% { transform:translateX(3px) } 75% { transform:translateX(-2px) } }
+::view-transition-old(root) { animation:none }
+::view-transition-new(root) { animation:spread .55s cubic-bezier(.3, .7, .2, 1) }
+@keyframes spread { from { clip-path:circle(0 at var(--x, 50%) var(--y, 50%)) } to { clip-path:circle(150vmax at var(--x, 50%) var(--y, 50%)) } }
+@media (max-width:760px) { .split { grid-template-columns:minmax(0, 1fr) } .hero { grid-template-columns:minmax(0, 1fr) } .voice { height:110px } .top .link { display:none } th, td { display:block; width:auto } td { border:0; padding-top:0 } th { padding-bottom:.2rem } }
+@media (prefers-reduced-motion:reduce) { * { transition:none !important; animation:none !important } }
 </style>
 </head>
 <body>
@@ -89,12 +98,15 @@ footer p { max-width:75ch }
 
 <main>
 <div class="hero">
+  <div>
   <h1 data-pl="Głos na serwerach TeamSpeak 3">Voice for TeamSpeak 3 servers</h1>
   <p class="lead muted" data-pl="Mały, darmowy program z głosem, czatem i narzędziami administratora. Bez przeglądarki w środku.">A small, free program with voice, chat and the tools an administrator needs. No web browser inside.</p>
   <div class="get">
     <a class="button" id="main-download" href="https://github.com/Kwiasek/talkwisp/releases/latest" data-pl="Pobierz na Windows">Download for Windows</a>
     <a href="#download" data-pl="Wszystkie systemy i pliki">All systems and files</a>
   </div>
+  </div>
+  <canvas class="voice" id="voice" aria-hidden="true"></canvas>
 </div>
 
 <fieldset class="themes">
@@ -179,12 +191,63 @@ const themes = [...$$('[name=theme]')].map(i => i.value);
 const first = themes.includes(store.get('theme')) ? store.get('theme') : matchMedia('(prefers-color-scheme: dark)').matches ? 'green' : 'light';
 $(`[value=${first}]`).checked = true;
 theme(first);
-$('.themes').addEventListener('change', e => { theme(e.target.value); store.set('theme', e.target.value) });
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+$('.themes').addEventListener('change', async e => {
+  const name = e.target.value;
+  store.set('theme', name);
+  if (!document.startViewTransition || calm.matches) return theme(name);
+  // Load the picture first, so that it does not flash during the transition.
+  const picture = new Image();
+  picture.src = name + '.jpg';
+  await picture.decode().catch(() => {});
+  if (!e.target.checked) return;
+  const dot = e.target.nextElementSibling.getBoundingClientRect();
+  root.style.setProperty('--x', dot.x + dot.width / 2 + 'px');
+  root.style.setProperty('--y', dot.y + dot.height / 2 + 'px');
+  document.startViewTransition(() => theme(name));
+});
+
+// The bars of the logo, moving like speech: phrases with pauses. They rise near the pointer.
+{
+  const canvas = $('#voice'), g = canvas.getContext('2d');
+  let pointer = null, visible = false, frame = 0, levels = [];
+  function draw(time) {
+    const { width, height } = canvas.getBoundingClientRect(), scale = devicePixelRatio || 1;
+    if (canvas.width !== Math.round(width * scale) || canvas.height !== Math.round(height * scale)) {
+      canvas.width = Math.round(width * scale);
+      canvas.height = Math.round(height * scale);
+    }
+    g.setTransform(scale, 0, 0, scale, 0, 0);
+    g.clearRect(0, 0, width, height);
+    g.fillStyle = getComputedStyle(root).getPropertyValue('--accent');
+    const count = Math.max(9, Math.min(17, Math.floor(width / 24))), step = width / count, bar = step * .46, t = time / 1000;
+    const phrase = Math.max(0, Math.min(1, .55 + .9 * Math.sin(t * .9) + .35 * Math.sin(t * 2.3)));
+    for (let i = 0; i < count; i++) {
+      const place = (i + .5) / count, shape = .3 + .7 * Math.sin(Math.PI * place) ** 1.5;
+      const speech = .5 + .28 * Math.sin(t * 7.1 + i * 1.7) + .22 * Math.sin(t * 4.3 - i * 2.6);
+      const near = pointer === null ? 0 : Math.exp(-(((i + .5) * step - pointer) ** 2) / (2 * (step * 1.6) ** 2));
+      const goal = Math.min(1, shape * (.16 + .8 * phrase * speech) + .5 * near);
+      levels[i] = calm.matches ? shape * .75 : (levels[i] ?? .1) + (goal - (levels[i] ?? .1)) * .16;
+      const h = Math.max(bar, levels[i] * height);
+      g.beginPath();
+      g.roundRect(i * step + (step - bar) / 2, (height - h) / 2, bar, h, bar / 2);
+      g.fill();
+    }
+    frame = visible && !calm.matches ? requestAnimationFrame(draw) : 0;
+  }
+  const start = () => { if (!frame) frame = requestAnimationFrame(draw) };
+  new IntersectionObserver(([e]) => { visible = e.isIntersecting; if (visible) start() }).observe(canvas);
+  canvas.addEventListener('pointermove', e => pointer = e.offsetX);
+  canvas.addEventListener('pointerleave', () => pointer = null);
+  calm.addEventListener('change', start);
+  addEventListener('resize', start);
+  $('.themes').addEventListener('change', () => setTimeout(start, 400));
+}
 
 // Language
 const english = new Map([...$$('[data-pl]')].map(e => [e, e.textContent])), alt = $('#shot').alt;
 let polish = false, release = null;
-const linux = /Linux|X11/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
+const agent = navigator.userAgent, windows = /Windows NT/.test(agent), linux = /Linux|X11/.test(agent) && !/Android|CrOS/.test(agent);
 function language(pl) {
   polish = pl;
   root.lang = pl ? 'pl' : 'en';
@@ -193,11 +256,13 @@ function language(pl) {
   $('#language').textContent = pl ? 'English' : 'Polski';
   $('#language').lang = pl ? 'en' : 'pl';
   if (linux) $('#main-download').textContent = pl ? 'Pobierz na Linuksa' : 'Download for Linux';
+  else if (!windows) $('#main-download').textContent = pl ? 'Zobacz pliki do pobrania' : 'See the downloads';
+  $('#main-download').nextElementSibling.hidden = !windows;
   if (release) $('#version').textContent = (pl ? 'Najnowsza wersja: ' : 'Latest version: ') + release;
 }
 language((store.get('language') ?? navigator.language).startsWith('pl'));
 $('#language').addEventListener('click', () => { language(!polish); store.set('language', polish ? 'pl' : 'en') });
-if (linux) $('#main-download').href = '#download';
+if (!windows) $('#main-download').href = '#download';
 
 // Direct links to the files; without an answer the links lead to the release page.
 fetch('https://api.github.com/repos/Kwiasek/talkwisp/releases/latest').then(r => r.ok ? r.json() : null).then(r => {
@@ -206,7 +271,7 @@ fetch('https://api.github.com/repos/Kwiasek/talkwisp/releases/latest').then(r =>
     const file = r.assets.find(f => f.name.endsWith(a.dataset.file));
     if (file) a.href = file.browser_download_url;
   }
-  if (!linux) $('#main-download').href = $('[data-file="-setup.exe"]').href;
+  if (windows) $('#main-download').href = $('[data-file="-setup.exe"]').href;
   release = r.tag_name.replace(/^v/, '');
   language(polish);
 }).catch(() => {});

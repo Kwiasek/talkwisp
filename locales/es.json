@@ -260,5 +260,7 @@
   "Source code": "Código fuente",
   "License": "Licencia",
   "yes": "sí",
-  "no": "no"
+  "no": "no",
+  "Animations on": "Animaciones activadas",
+  "Animations off": "Animaciones desactivadas"
 }

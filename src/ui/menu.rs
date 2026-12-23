@@ -169,7 +169,9 @@ impl Talkwisp {
                             .border_color(line())
                             .bg(rgb(p().popup))
                             .shadow_lg()
-                            .children(rows),
+                            .children(rows)
+                            .relative()
+                            .map(|d| super::motion::appear("menu-in", -6., d)),
                     ),
                 ),
         )

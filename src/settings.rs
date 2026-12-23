@@ -49,6 +49,7 @@ pub struct Settings {
     pub sounds_volume: f32,
     /// Language code; empty follows the system.
     pub language: String,
+    pub animations: bool,
     pub look: Look,
     /// Colors of the custom theme, 0xRRGGBB.
     pub accent: u32,
@@ -109,6 +110,7 @@ impl Default for Settings {
             sounds: true,
             sounds_volume: 0.6,
             language: String::new(),
+            animations: true,
             look: Look::System,
             accent: 0xff9f5a,
             background: 0x1c1512,

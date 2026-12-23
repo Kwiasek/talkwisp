@@ -11,3 +11,4 @@ identity and saved passwords are copied to the new name on the first start.
 - Windows installer, and packages for Linux
 - About section with a check for updates; an installed Windows copy can update itself
 - The taskbar icon follows the theme
+- Short animations for people, messages, menus and notices; they can be turned off in the settings

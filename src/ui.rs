@@ -2,11 +2,12 @@
 
 mod look;
 mod menu;
+mod motion;
 mod panels;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::StreamExt;
@@ -61,6 +62,9 @@ struct Line {
     from: Option<(String, bool)>,
     body: Rich,
     poke: bool,
+    /// Only new lines slide in, not the ones shown again after changing the tab.
+    born: Instant,
+    number: usize,
 }
 
 struct ChatRoom {
@@ -119,6 +123,9 @@ pub struct Talkwisp {
     log_scroll: ScrollHandle,
     toasts: Vec<(usize, String)>,
     next_toast: usize,
+    next_line: usize,
+    /// Whether the window has the focus; people pulse only then.
+    active: bool,
     modal: Modal,
     menu: Option<(menu::Target, gpui::Point<gpui::Pixels>)>,
     picker: Option<Picker>,
@@ -350,6 +357,12 @@ impl Talkwisp {
                 }
             }));
         }
+        motion::set(s.animations, cx);
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            this.active = window.is_window_active();
+            motion::set(this.core.settings().animations, cx);
+            cx.notify();
+        }));
         subs.push(cx.observe_window_appearance(window, |this, window, cx| this.apply_look(window, cx)));
         for i in [&address, &nickname, &password, &channel] {
             subs.push(cx.subscribe_in(i, window, |this, _, e: &InputEvent, _, cx| {
@@ -425,6 +438,8 @@ impl Talkwisp {
             log_scroll: ScrollHandle::new(),
             toasts: Vec::new(),
             next_toast: 0,
+            next_line: 0,
+            active: window.is_window_active(),
             modal: Modal::None,
             menu: None,
             picker: None,
@@ -596,7 +611,8 @@ impl Talkwisp {
     fn push(&mut self, id: RoomId, name: String, from: Option<(String, bool)>, text: &str, poke: bool) {
         let current = self.room == id;
         let unread = !current && from.is_some();
-        let line = Line { time: now(), from, body: richtext::parse(text.trim()), poke };
+        let line = Line { time: now(), from, body: richtext::parse(text.trim()), poke, born: Instant::now(), number: self.next_line };
+        self.next_line += 1;
         let room = self.open_room(id, name);
         room.lines.push_back(line);
         if room.lines.len() > HISTORY {
@@ -862,7 +878,6 @@ impl Talkwisp {
     }
 
     fn titlebar(&self) -> impl IntoElement {
-        let bar = |h: f32| div().w(px(3.)).h(px(h)).rounded_full().bg(rgb(p().accent));
         let button = |id: &'static str, name: &'static str, area, over: Rgba| {
             div()
                 .id(id)
@@ -900,7 +915,7 @@ impl Talkwisp {
                     .when(cfg!(not(windows)), |d| {
                         d.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
                     })
-                    .children([8., 15., 10.].map(bar))
+                    .child(motion::bars(matches!(self.state, State::Connecting | State::Reconnecting)))
                     .child(div().ml_2().font_weight(FontWeight::SEMIBOLD).child("Talkwisp")),
             )
             .child(button("min", "min", WindowControlArea::Min, hover()))
@@ -1138,7 +1153,7 @@ impl Talkwisp {
                 snap.clients.iter().filter(|c| Some(c.channel) == here).map(|c| {
                     let talking = self.talking.contains(&c.id);
                     let id = c.id;
-                    div()
+                    let card = div()
                         .id(("card", c.id as usize))
                         .relative()
                         .w(px(138.))
@@ -1155,18 +1170,24 @@ impl Talkwisp {
                         .border_color(if talking { rgb(p().accent) } else { line() })
                         .cursor_pointer()
                         .hover(|s| s.bg(hover()))
-                        .child(self.face(c, 56., talking))
+                        .child(
+                            div()
+                                .relative()
+                                .when(talking && self.active, |d| d.child(motion::ring(("ring", c.id as usize), 56.)))
+                                .child(self.face(c, 56., talking)),
+                        )
                         .child(div().max_w_full().truncate().font_weight(FontWeight::MEDIUM).child(c.name.clone()))
                         .child(self.badges(&c.badges, 16.))
                         .child(flags(c).absolute().top_2().right_2())
                         .on_click(cx.listener(move |this, _, window, cx| this.open_profile(id, window, cx)))
-                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| this.open_menu(menu::Target::Client(id), e.position, cx)))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| this.open_menu(menu::Target::Client(id), e.position, cx)));
+                    motion::appear(("card-in", c.id as usize), 12., card)
                 }),
             ),
         )
     }
 
-    fn message_row(&self, i: usize, l: &Line, cx: &mut Cx) -> impl IntoElement {
+    fn message_row(&self, i: usize, l: &Line, cx: &mut Cx) -> Stateful<Div> {
         let system = l.from.is_none();
         let copy = l.body.text.clone();
         div()
@@ -1204,7 +1225,14 @@ impl Talkwisp {
         let rows: Vec<_> = room
             .into_iter()
             .flat_map(|r| r.lines.iter().enumerate())
-            .map(|(i, l)| self.message_row(i, l, cx).into_any_element())
+            .map(|(i, l)| {
+                let row = self.message_row(i, l, cx);
+                if l.born.elapsed() < motion::APPEAR * 2 {
+                    motion::appear(("new-line", l.number), 8., row.relative()).into_any_element()
+                } else {
+                    row.into_any_element()
+                }
+            })
             .collect();
         let empty = rows.is_empty();
         panel()
@@ -1579,6 +1607,13 @@ impl Talkwisp {
             .child(self.language_view(&s, cx))
             .child(heading(tr!("Theme")))
             .child(self.look_view(&s, window, cx))
+            .child(div().flex().gap_1().children([(true, tr!("Animations on")), (false, tr!("Animations off"))].map(|(on, label)| {
+                chip(label, label, s.animations == on).on_click(cx.listener(move |this, _, _, cx| {
+                    this.core.update_settings(true, |s| s.animations = on);
+                    motion::set(on, cx);
+                    cx.notify();
+                }))
+            })))
             .child(heading(tr!("Audio")))
             .child(self.device_picker(Picker::Input, &s, cx))
             .child(self.device_picker(Picker::Output, &s, cx))
@@ -1710,7 +1745,9 @@ impl Talkwisp {
                         .border_color(line())
                         .bg(rgb(p().solid))
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(body),
+                        .child(body)
+                        .relative()
+                        .map(|d| motion::appear("modal-in", 18., d)),
                 ),
         )
     }
@@ -1804,15 +1841,17 @@ impl Render for Talkwisp {
             .children(self.menu_view(cx))
             .child(
                 div().absolute().top(px(48.)).right(px(24.)).w(px(340.)).flex().flex_col().gap_2().children(
-                    self.toasts.iter().map(|(_, t)| {
-                        div()
+                    self.toasts.iter().map(|(id, t)| {
+                        let toast = div()
+                            .relative()
                             .px_4()
                             .py_3()
                             .rounded(r(14.))
                             .bg(rgb(p().toast))
                             .border_1()
                             .border_color(p().danger_soft(0x66))
-                            .child(t.clone())
+                            .child(t.clone());
+                        motion::appear(("toast", *id), -14., toast)
                     }),
                 ),
             )
