@@ -1,0 +1,27 @@
+# Maintainer: Kwiasek <https://github.com/Kwiasek>
+pkgname=talkwisp-bin
+pkgver=0.8.1
+pkgrel=1
+pkgdesc='Light voice chat client for TeamSpeak 3 servers'
+arch=('x86_64')
+url='https://github.com/Kwiasek/talkwisp'
+license=('MIT OR Apache-2.0')
+depends=('alsa-lib' 'gcc-libs' 'glibc' 'hicolor-icon-theme' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-icd-loader' 'wayland')
+optdepends=(
+  'vulkan-driver: drawing the window'
+  'org.freedesktop.secrets: encrypting saved passwords'
+  'xdg-utils: opening links'
+)
+provides=('talkwisp')
+conflicts=('talkwisp')
+options=('!strip' '!debug')
+source=("$url/releases/download/v$pkgver/talkwisp-$pkgver-linux-x86_64.tar.gz")
+sha256sums=('567c1c43f71c90ad89982290398599c990a26816aa89697a222c1bb307d79880')
+
+package() {
+  cd "talkwisp-$pkgver-linux-x86_64"
+  install -Dm755 talkwisp "$pkgdir/usr/bin/talkwisp"
+  install -Dm644 talkwisp.desktop "$pkgdir/usr/share/applications/talkwisp.desktop"
+  install -Dm644 talkwisp.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/talkwisp.svg"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.html
+}

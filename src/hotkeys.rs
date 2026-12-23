@@ -33,6 +33,7 @@ pub struct Hotkeys {
     pub mute: Option<Hotkey>,
     pub deafen: Option<Hotkey>,
     pub away: Option<Hotkey>,
+    pub whisper: Option<Hotkey>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,10 +42,11 @@ pub enum Action {
     Mute,
     Deafen,
     Away,
+    Whisper,
 }
 
 impl Action {
-    pub const ALL: [Action; 4] = [Action::Ptt, Action::Mute, Action::Deafen, Action::Away];
+    pub const ALL: [Action; 5] = [Action::Ptt, Action::Mute, Action::Deafen, Action::Away, Action::Whisper];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -52,6 +54,7 @@ impl Action {
             Self::Mute => tr!("Mute microphone"),
             Self::Deafen => tr!("Mute sound"),
             Self::Away => tr!("Away"),
+            Self::Whisper => tr!("Whisper"),
         }
     }
 }
@@ -63,12 +66,13 @@ impl Hotkeys {
             Action::Mute => &self.mute,
             Action::Deafen => &self.deafen,
             Action::Away => &self.away,
+            Action::Whisper => &self.whisper,
         }
     }
 
     /// Assigns a hotkey and takes it away from another action that had it.
     pub fn set(&mut self, a: Action, key: Option<Hotkey>) {
-        for slot in [&mut self.ptt, &mut self.mute, &mut self.deafen, &mut self.away] {
+        for slot in [&mut self.ptt, &mut self.mute, &mut self.deafen, &mut self.away, &mut self.whisper] {
             if key.is_some() && *slot == key {
                 *slot = None;
             }
@@ -78,6 +82,7 @@ impl Hotkeys {
             Action::Mute => &mut self.mute,
             Action::Deafen => &mut self.deafen,
             Action::Away => &mut self.away,
+            Action::Whisper => &mut self.whisper,
         } = key;
     }
 }
@@ -104,14 +109,20 @@ impl Hotkey {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Held {
+    pub talk: bool,
+    pub whisper: bool,
+}
+
 #[derive(Default)]
 struct Tracker {
-    held: [bool; 4],
+    held: [bool; 5],
 }
 
 impl Tracker {
-    /// Returns the actions whose key was just pressed and the push-to-talk state.
-    fn poll(&mut self, keys: &Hotkeys, down: &impl Fn(u16) -> bool) -> (Vec<Action>, bool) {
+    /// Returns the actions whose key was just pressed and the held keys: push to talk and whisper.
+    fn poll(&mut self, keys: &Hotkeys, down: &impl Fn(u16) -> bool) -> (Vec<Action>, Held) {
         let mut fired = Vec::new();
         for (a, held) in Action::ALL.into_iter().zip(&mut self.held) {
             let Some(key) = keys.get(a) else {
@@ -125,7 +136,7 @@ impl Tracker {
             }
             *held = now;
         }
-        (fired, self.held[0])
+        (fired, Held { talk: self.held[0], whisper: self.held[4] })
     }
 }
 
@@ -176,7 +187,7 @@ impl Listener {
     pub fn start(
         keys: Hotkeys,
         on_action: impl Fn(Action) + Send + 'static,
-        on_ptt: impl Fn(bool) + Send + 'static,
+        on_held: impl Fn(Held) + Send + 'static,
     ) -> Self {
         let this = Self { keys: Arc::new(Mutex::new(keys)), ..Default::default() };
         let l = this.clone();
@@ -196,13 +207,13 @@ impl Listener {
                     };
                     if let Some((callback, key)) = done {
                         // A new hotkey must not fire right after being assigned.
-                        tracker.held = [true; 4];
+                        tracker.held = [true; 5];
                         callback(key.map(with_label));
                         continue;
                     }
                     let keys = l.keys.lock().unwrap().clone();
-                    let (fired, ptt) = tracker.poll(&keys, &imp::key_down);
-                    on_ptt(ptt);
+                    let (fired, held) = tracker.poll(&keys, &imp::key_down);
+                    on_held(held);
                     fired.into_iter().for_each(&on_action);
                 }
             })
@@ -266,7 +277,7 @@ mod tests {
     fn ptt_is_held_until_release() {
         let keys = Hotkeys { ptt: key(5, false), ..Default::default() };
         let mut t = Tracker::default();
-        let mut ptt = |k: &[u16]| t.poll(&keys, &|vk| k.contains(&vk)).1;
+        let mut ptt = |k: &[u16]| t.poll(&keys, &|vk| k.contains(&vk)).1.talk;
         assert!(ptt(&[5]));
         assert!(ptt(&[5, SHIFT]), "Shift must not interrupt talking");
         assert!(!ptt(&[]));

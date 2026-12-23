@@ -1,11 +1,13 @@
 //! The interface, in GPUI.
 
 mod look;
+mod files;
 mod menu;
 mod motion;
 mod panels;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -92,6 +94,7 @@ enum Modal {
     EditChannel { id: Option<u64>, parent: u64, described: bool },
     Perms(u64),
     Bans,
+    Files { channel: u64, folder: String },
     Server,
     Act { id: u16, name: String, act: panels::Act },
     Confirm { text: String, button: &'static str, admin: Admin },
@@ -118,6 +121,9 @@ pub struct Talkwisp {
     drop_password: bool,
     ban_time: Option<i64>,
     talking: HashSet<u16>,
+    whispering: Vec<u16>,
+    reply_to: Option<u16>,
+    files: files::Files,
     rooms: Vec<ChatRoom>,
     room: RoomId,
     log_scroll: ScrollHandle,
@@ -433,6 +439,9 @@ impl Talkwisp {
             drop_password: false,
             ban_time: None,
             talking: HashSet::new(),
+            whispering: Vec::new(),
+            reply_to: None,
+            files: Default::default(),
             rooms: Vec::new(),
             room: RoomId::Channel,
             log_scroll: ScrollHandle::new(),
@@ -519,6 +528,11 @@ impl Talkwisp {
                         self.menu = None;
                         self.snap = None;
                         self.talking.clear();
+                        self.whispering.clear();
+                        // Another server starts with normal speech.
+                        self.core.audio.shared.whisper_on.store(false, Relaxed);
+                        self.reply_to = None;
+                        self.files = Default::default();
                         self.info = detail;
                         if !matches!(self.modal, Modal::Settings) {
                             self.modal = Modal::None;
@@ -562,9 +576,18 @@ impl Talkwisp {
                 self.ask_password(id, name, true, window, cx);
             }
             Ui::Bans(list) => self.bans = Some(list),
+            Ui::Files(channel, folder, list) => {
+                // The answer may be about a folder that was already left.
+                if self.files.last == Some((channel, folder)) {
+                    self.files.list = Some(list);
+                }
+            }
+            Ui::Transfers(list) => self.files.transfers = list,
             Ui::Perms(id, list) => self.perms = Some((id, list)),
             Ui::Voice(v) => {
                 self.talking = v.talking.into_iter().collect();
+                self.whispering = v.whispering;
+                self.reply_to = v.reply_to;
                 if let (true, Some(s)) = (v.transmitting, &self.snap) {
                     self.talking.insert(s.own);
                 }
@@ -1094,6 +1117,7 @@ impl Talkwisp {
             rows.push(self.channel_row(i, ch, here == Some(ch.id), cx));
             for c in snap.clients.iter().filter(|c| c.channel == ch.id) {
                 let talking = self.talking.contains(&c.id);
+                let dot = if self.whispering.contains(&c.id) { p().info } else if talking { p().accent } else { p().faint };
                 let id = c.id;
                 rows.push(
                     div()
@@ -1108,7 +1132,7 @@ impl Talkwisp {
                         .cursor_pointer()
                         .hover(|s| s.bg(hover()))
                         .text_color(rgb(if talking { p().ink } else { p().muted }))
-                        .child(div().size(px(7.)).flex_none().rounded_full().bg(rgb(if talking { p().accent } else { p().faint })))
+                        .child(div().size(px(7.)).flex_none().rounded_full().bg(rgb(dot)))
                         .child(div().flex_1().min_w_0().truncate().child(c.name.clone()))
                         .child(self.badges(&c.badges, 15.))
                         .child(flags(c))
@@ -1288,7 +1312,7 @@ impl Talkwisp {
 
     fn round_with(
         &self,
-        id: &'static str,
+        id: impl Into<gpui::ElementId>,
         name: &'static str,
         size: f32,
         color: u32,
@@ -1636,6 +1660,18 @@ impl Talkwisp {
                 d.child(slider(trf!("Activation threshold: {value} dB", value = s.threshold_db.round()), &self.threshold))
             })
             .child(slider(trf!("Microphone gain: {value}%", value = (s.mic_gain * 100.).round()), &self.gain))
+            .child(div().flex().gap_1().children([(true, tr!("Echo cancellation on")), (false, tr!("Echo cancellation off"))].map(|(on, label)| {
+                chip(label, label, s.echo_cancel == on).on_click(cx.listener(move |this, _, _, cx| {
+                    this.core.update_settings(true, |s| s.echo_cancel = on);
+                    cx.notify();
+                }))
+            })))
+            .child(div().flex().gap_1().children([(true, tr!("Hear whispers")), (false, tr!("Ignore whispers"))].map(|(on, label)| {
+                chip(label, label, s.whispers == on).on_click(cx.listener(move |this, _, _, cx| {
+                    this.core.update_settings(true, |s| s.whispers = on);
+                    cx.notify();
+                }))
+            })))
             .child(heading(tr!("Hotkeys")))
             .child(div().text_color(rgb(p().muted)).child(
                 tr!("They also work outside the program's window. Click a field and press a key, a combination or a side mouse button (Esc cancels)."),
@@ -1830,6 +1866,7 @@ impl Render for Talkwisp {
                                             .child(self.chat(cx)),
                                     ),
                             )
+                            .children(self.strip(cx))
                             .child(self.dock(cx))
                         }
                         None => d

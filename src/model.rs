@@ -275,7 +275,7 @@ fn client_view(con: &data::Connection, c: &data::Client) -> ClientView {
         }),
         details: c.optional_data.as_ref().map(|d| Details {
             // The build number in brackets tells people nothing.
-            version: d.version.split(" [").next().unwrap_or_default().to_string(),
+            version: client_version(&d.version),
             platform: d.platform.clone(),
             first: day(d.created),
             last: day(d.last_connected),
@@ -365,9 +365,21 @@ pub fn snapshot(con: &data::Connection) -> Snapshot {
     }
 }
 
+/// The library introduces the program as "3.?.?", a version every server accepts.
+/// Servers check its signature, so the number itself cannot be changed.
+fn client_version(raw: &str) -> String {
+    raw.split(" [").next().unwrap_or_default().replace("3.?.?", "3.x")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_versions_are_readable() {
+        assert_eq!(client_version("3.?.? [Build: 5680278000]"), "3.x");
+        assert_eq!(client_version("3.6.2 [Build: 1690976575]"), "3.6.2");
+    }
 
     #[test]
     fn channels_follow_predecessor_chain() {

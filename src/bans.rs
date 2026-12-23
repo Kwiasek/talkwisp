@@ -14,7 +14,7 @@ pub struct BanView {
     created: i64,
 }
 
-fn moment(t: time::OffsetDateTime) -> String {
+pub fn moment(t: time::OffsetDateTime) -> String {
     let t = time::UtcOffset::current_local_offset().map_or(t, |o| t.to_offset(o));
     format!("{:02}.{:02}.{} {:02}:{:02}", t.day(), u8::from(t.month()), t.year(), t.hour(), t.minute())
 }
