@@ -5,6 +5,7 @@ mod files;
 mod identity;
 mod share;
 mod slider;
+mod text;
 mod menu;
 mod motion;
 mod panels;
@@ -20,9 +21,10 @@ use gpui::prelude::*;
 use gpui::{
     div, hsla, linear_color_stop, linear_gradient, px, relative, rgb, rgba, svg, AnyElement, App,
     BoxShadow, ClipboardItem, Context, Decorations, Div, Entity, FontWeight, HighlightStyle, Hsla,
-    InteractiveText, KeyDownEvent, MouseButton, RenderImage, Rgba, ScrollHandle, SharedString, Stateful,
-    StyledText, Subscription, Task, UnderlineStyle, Window, WindowControlArea,
+    KeyDownEvent, MouseButton, RenderImage, Rgba, ScrollHandle, SharedString, Stateful,
+    Subscription, Task, UnderlineStyle, Window, WindowControlArea,
 };
+use gpui_base::ElementExt as _;
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_component::slider::{SliderEvent, SliderState};
 use gpui_component::tooltip::Tooltip;
@@ -176,6 +178,8 @@ pub struct Talkwisp {
     /// The icon and saving wait until the color slider stops.
     settle: Option<Task<()>>,
     update: Update,
+    /// Focused when no field is, because key presses reach only what is focused.
+    idle: gpui::FocusHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -319,19 +323,6 @@ fn open_link(url: &str, cx: &App) {
     }
 }
 
-/// Text with clickable links.
-fn rich_text(id: impl Into<gpui::ElementId>, body: &Rich) -> InteractiveText {
-    let link = HighlightStyle {
-        color: Some(rgb(p().link).into()),
-        underline: Some(UnderlineStyle { thickness: px(1.), color: Some(rgb(p().link).into()), wavy: false }),
-        ..Default::default()
-    };
-    let text = StyledText::new(body.text.clone())
-        .with_highlights(body.links.iter().map(|(r, _)| (r.clone(), link)));
-    let (ranges, urls): (Vec<_>, Vec<_>) = body.links.iter().cloned().unzip();
-    InteractiveText::new(id, text).on_click(ranges, move |n, _, cx| open_link(&urls[n], cx))
-}
-
 fn now() -> String {
     let t = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
     format!("{:02}:{:02}", t.hour(), t.minute())
@@ -462,6 +453,8 @@ impl Talkwisp {
         })
         .detach();
 
+        let idle = cx.focus_handle();
+        subs.push(cx.on_focus_lost(window, |this, window, cx| this.idle.focus(window, cx)));
         let mut this = Self {
             core,
             state: State::Offline,
@@ -521,6 +514,7 @@ impl Talkwisp {
             window_icon: Default::default(),
             settle: None,
             update: Update::Unknown,
+            idle,
             _subs: subs,
         };
         this.reset_rooms();
@@ -1335,11 +1329,11 @@ impl Talkwisp {
         )
     }
 
-    fn message_row(&self, i: usize, l: &Line, cx: &mut Cx) -> Stateful<Div> {
+    fn message_row(&self, l: &Line, cx: &mut Cx) -> Stateful<Div> {
         let system = l.from.is_none();
         let copy = l.body.text.clone();
         div()
-            .id(("line", i))
+            .id(("line", l.number))
             .flex()
             .gap_2()
             .when(l.poke, |d| d.px_2().py_1().rounded(r(8.)).bg(p().danger_soft(0x26)))
@@ -1360,11 +1354,15 @@ impl Talkwisp {
                     .flex_1()
                     .min_w_0()
                     .when(system, |d| d.text_color(rgb(p().muted)))
-                    .child(rich_text(("text", i), &l.body)),
+                    .child(text::rich_text(("text", l.number), &l.body)),
             )
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                this.toast(tr!("Message copied").into(), cx);
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
+                let (what, note) = match text::selected(window, cx) {
+                    Some(t) => (t, tr!("Selected text copied")),
+                    None => (copy.clone(), tr!("Message copied")),
+                };
+                text::copy(what, cx);
+                this.toast(note.into(), cx);
             }))
     }
 
@@ -1372,9 +1370,9 @@ impl Talkwisp {
         let room = self.rooms.iter().find(|r| r.id == self.room);
         let rows: Vec<_> = room
             .into_iter()
-            .flat_map(|r| r.lines.iter().enumerate())
-            .map(|(i, l)| {
-                let row = self.message_row(i, l, cx);
+            .flat_map(|r| r.lines.iter())
+            .map(|l| {
+                let row = self.message_row(l, cx);
                 if l.born.elapsed() < motion::APPEAR * 2 {
                     motion::appear(("new-line", l.number), 8., row.relative()).into_any_element()
                 } else {
@@ -1408,14 +1406,17 @@ impl Talkwisp {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.log_scroll)
-                    .p(px(10.))
                     .child(
                         div()
+                            .min_h_full()
+                            .p(px(10.))
                             .flex()
                             .flex_col()
                             .gap(px(7.))
                             .when(empty, |d| d.text_color(rgb(p().muted)).child(tr!("Nobody has written anything yet.")))
-                            .children(rows),
+                            .children(rows)
+                            // Dragging people or sliders elsewhere never selects messages.
+                            .contain_text_selection("log-text"),
                     ),
             )
             .child(
@@ -1910,9 +1911,8 @@ impl Talkwisp {
                         .w(px(480.))
                         .max_h_full()
                         .overflow_y_scroll()
-                        .p_6()
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(body)
+                        .child(div().p_6().child(body).contain_text_selection("modal-text"))
                         .relative()
                         .map(|d| motion::appear("modal-in", 18., d)),
                 ),
@@ -1922,6 +1922,14 @@ impl Talkwisp {
 
 impl Render for Talkwisp {
     fn render(&mut self, window: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        if window.focused(cx).is_none() {
+            let idle = self.idle.clone();
+            window.defer(cx, move |window, cx| {
+                if window.focused(cx).is_none() {
+                    idle.focus(window, cx);
+                }
+            });
+        }
         let connected = matches!(self.state, State::Online | State::Reconnecting);
         let snap = if connected { self.snap.clone() } else { None };
         let behind = if p().flat || matches!(self.modal, Modal::None) { 1. } else { look::BEHIND };
@@ -1938,6 +1946,7 @@ impl Render for Talkwisp {
             .text_size(px(14.))
             .font_family(FONT)
             .capture_key_down(cx.listener(Self::on_key))
+            .child(div().absolute().size_0().track_focus(&self.idle))
             .when(!p().flat, |d| {
                 let [(a, x), (b, y), (c, z)] = p().glow;
                 d.child(glow(a, x).top(px(-40.)).right(px(180.)))

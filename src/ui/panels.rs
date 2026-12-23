@@ -71,7 +71,7 @@ fn fact(label: &'static str, value: impl Into<SharedString>) -> Div {
         .flex()
         .gap_3()
         .child(div().w(px(130.)).flex_none().text_color(rgb(p().muted)).child(label))
-        .child(div().flex_1().min_w_0().child(value.into()))
+        .child(div().flex_1().min_w_0().child(text::selectable(label, value)))
 }
 
 pub(super) fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, danger: bool) -> Stateful<Div> {
@@ -134,7 +134,7 @@ impl Talkwisp {
     }
 
     fn rich(&self, id: &'static str, text: &str) -> impl IntoElement {
-        rich_text(id, &richtext::parse(text.trim()))
+        text::rich_text(id, &richtext::parse(text.trim()))
     }
 
     // --- opening ---
@@ -782,7 +782,7 @@ impl Talkwisp {
                     let mine = self.me().is_some_and(|m| m.name == b.by);
                     let removable = self.rights().unban || (mine && self.rights().unban_own);
                     let sure = first.is_some() && self.unban == first;
-                    let small = |t: String| div().text_size(px(12.)).text_color(rgb(p().muted)).child(t);
+                    let small = |id: &'static str, t: String| div().text_size(px(12.)).text_color(rgb(p().muted)).child(text::selectable((id, i), t));
                     let by = if b.by.is_empty() { String::new() } else { trf!(", set by {name}", name = b.by) };
                     let ids = b.ids.clone();
                     div()
@@ -796,10 +796,10 @@ impl Talkwisp {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(b.who.clone()))
-                                .when(!b.reason.is_empty(), |d| d.child(b.reason.clone()))
-                                .child(small(trf!("Ban: {time}{by}", time = b.until, by)))
-                                .when(!b.ips.is_empty(), |d| d.child(small(format!("IP: {}", b.ips.join(", "))))),
+                                .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(text::selectable(("ban-who", i), b.who.clone())))
+                                .when(!b.reason.is_empty(), |d| d.child(text::selectable(("ban-reason", i), b.reason.clone())))
+                                .child(small("ban-time", trf!("Ban: {time}{by}", time = b.until, by)))
+                                .when(!b.ips.is_empty(), |d| d.child(small("ban-ip", format!("IP: {}", b.ips.join(", "))))),
                         )
                         .children(removable.then(|| {
                             button(("unban", i), if sure { tr!("Are you sure?") } else { tr!("Remove") }, sure).flex_none().on_click(

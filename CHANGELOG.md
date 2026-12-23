@@ -2,6 +2,11 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## 0.11.1
+
+- Text can be selected with the mouse and copied with Ctrl+C: messages, descriptions, the identity, details of people and servers, and bans
+- Keyboard shortcuts inside the window work even when no text field is active
+
 ## 0.11.0
 
 - New glass look: bright edges, depth and livelier colors behind the panels, which also show through dialogs and menus. The legacy themes stay flat

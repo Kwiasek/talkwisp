@@ -115,10 +115,16 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
-            let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+            // Trial copies keep out of the way: on another display, without taking the focus.
+            let demo = cfg!(feature = "demo");
+            let main = cx.primary_display().map(|d| d.id());
+            let display = cx.displays().iter().map(|d| d.id()).find(|d| demo && Some(*d) != main);
+            let bounds = Bounds::centered(display, size(px(1180.), px(760.)), cx);
             let mut titlebar = TitleBar::title_bar_options();
             titlebar.title = Some("Talkwisp".into());
             let options = WindowOptions {
+                display_id: display,
+                focus: !demo,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(860.), px(580.))),
                 titlebar: Some(titlebar),
@@ -133,7 +139,9 @@ fn main() {
                 cx.new(|cx| Root::new(view, window, cx))
             })
             .detach_and_log_err(cx);
-            cx.activate(true);
+            if !demo {
+                cx.activate(true);
+            }
         });
     tray::stop();
     // The window is gone; the process stays a moment to say goodbye to the server and play the sound.
