@@ -71,6 +71,8 @@ pub fn refusal(e: &CommandError, names: &Names) -> String {
         | TsError::PermissionsInsufficientPermissionPower => {
             trf!("You do not have permission to do this{missing}", missing)
         }
+        TsError::ChannelInvalidPassword => tr!("This channel needs a password. Join it once and the password will be remembered.").into(),
+        TsError::FileAlreadyExists => tr!("A file with this name already exists").into(),
         TsError::ChannelNotEmpty => tr!("Someone is in the channel, so the server did not delete it").into(),
         e => trf!("The server refused: {error}{missing}", error = e, missing),
     }

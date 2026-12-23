@@ -12,7 +12,7 @@ use tsclientlib::events::{Event, PropertyId, PropertyValue};
 use tsclientlib::messages::c2s;
 use tsclientlib::prelude::*;
 use tsclientlib::{
-    ChannelId, ClientId, ClientType, Connection, DisconnectOptions, Identity, InMessage, MessageTarget, Reason, StreamItem, TsError,
+    ChannelId, ClientId, ClientType, Connection, DisconnectOptions, Identity, InMessage, MessageTarget, Reason, StreamItem, TsError, Version,
 };
 
 use crate::admin::{self, Admin};
@@ -24,6 +24,7 @@ use crate::perms::{self, PermView};
 use crate::pictures::{self, Pic};
 use crate::update::Update;
 use crate::sounds::Sound;
+use crate::transfers::{self, FileCmd, FileView, TransferView, Transfers};
 
 #[derive(Debug, Clone)]
 pub enum ChatTarget {
@@ -49,6 +50,8 @@ pub enum Cmd {
     /// Announces microphone and sound muting according to the audio state.
     SyncMute,
     Away(bool),
+    /// Channel files, with the channel password if one is saved.
+    File(FileCmd, Option<String>),
     Disconnect,
 }
 
@@ -81,6 +84,10 @@ pub enum State {
 pub struct Voice {
     pub talking: Vec<u16>,
     pub transmitting: bool,
+    /// People whispering to us.
+    pub whispering: Vec<u16>,
+    /// The person the whisper hotkey answers when nobody is chosen.
+    pub reply_to: Option<u16>,
 }
 
 /// Events for the interface.
@@ -92,6 +99,9 @@ pub enum Ui {
     /// Permissions set on a channel.
     Perms(u64, Vec<PermView>),
     Bans(Vec<BanView>),
+    /// Files in a channel's folder.
+    Files(u64, String, Result<Vec<FileView>, String>),
+    Transfers(Vec<TransferView>),
     /// The server accepted the channel password.
     PasswordAccepted(u64, String),
     /// The server rejected the channel password.
@@ -132,6 +142,10 @@ enum Ask {
     PermChanged(u64),
     Bans,
     Unbanned,
+    Files(u64, String),
+    /// A folder was created or a file deleted.
+    FilesChanged(u64, String),
+    Transfer(u16),
     /// Entering a channel with a password.
     Enter(u64, String),
 }
@@ -216,6 +230,7 @@ pub async fn run(
     let mut options = Connection::build(params.address)
         .name(params.nickname)
         .identity(params.identity)
+        .version(if cfg!(windows) { Version::Windows_3_X_X__1 } else { Version::Linux_3_X_X })
         .input_muted(audio.shared.muted.load(Relaxed))
         .output_muted(audio.shared.deaf.load(Relaxed));
     if let Some(p) = params.password {
@@ -236,6 +251,11 @@ pub async fn run(
     let mut files = Files::default();
     let mut perm_names = perms::Names::new();
     let mut ban_list = Vec::new();
+    let mut transfers = Transfers::default();
+    let mut shown = Vec::new();
+    let mut file_list = Vec::new();
+    // The folder on screen: channel, path and password.
+    let mut folder: Option<(u64, String, Option<String>)> = None;
     let (uploaded_tx, mut uploaded_rx) = mpsc::unbounded_channel::<Result<String>>();
 
     enum Step {
@@ -243,6 +263,7 @@ pub async fn run(
         Cmd(Option<Cmd>),
         Audio(tsproto_packets::packets::OutPacket),
         Uploaded(Result<String>),
+        Transferred(u16, Result<()>),
         Tick,
     }
 
@@ -252,8 +273,11 @@ pub async fn run(
             c = rx.recv() => Step::Cmd(c),
             Some(p) = audio_rx.recv() => Step::Audio(p),
             Some(u) = uploaded_rx.recv() => Step::Uploaded(u),
+            // A cancelled transfer has nothing to say.
+            Some(Ok((id, r))) = transfers.tasks.join_next() => Step::Transferred(id, r),
             _ = tick.tick() => Step::Tick,
         };
+        let mut refresh = None;
         match step {
             Step::Event(None) => return Err(anyhow!(tr!("The connection was closed"))),
             Step::Event(Some(Err(e))) => return Err(describe(e)),
@@ -293,6 +317,7 @@ pub async fn run(
                     asks.clear();
                     files.active.clear();
                     files.uploads.clear();
+                    transfers.interrupted();
                     audio.disconnect();
                     audio.effect(Sound::Disconnected);
                     tracing::warn!(?reason, "Connection interrupted");
@@ -335,6 +360,21 @@ pub async fn run(
                         {
                             ui(Ui::PasswordRejected(id));
                         }
+                        (Some(Ask::Files(channel, path)), result) => {
+                            let result = match result {
+                                Err(e) if !perms::is_empty(&e) => Err(perms::refusal(&e, &perm_names)),
+                                _ => {
+                                    let mut list = std::mem::take(&mut file_list);
+                                    transfers::sort(&mut list);
+                                    Ok(list)
+                                }
+                            };
+                            ui(Ui::Files(channel, path, result));
+                        }
+                        (Some(Ask::FilesChanged(channel, path)), Ok(())) => refresh = Some((channel, path)),
+                        (Some(Ask::Transfer(id)), Err(e)) => {
+                            transfers.failed(id, perms::refusal(&e, &perm_names));
+                        }
                         (Some(Ask::PermChanged(id)), Ok(())) => {
                             if let Some(c) = con.get_state()?.channels.get(&ChannelId(id)) {
                                 let list = c.perm_list();
@@ -347,6 +387,9 @@ pub async fn run(
                 }
                 StreamItem::MessageEvent(msg) => {
                     bans::add(&mut ban_list, &msg);
+                    if let Some((channel, path, _)) = &folder {
+                        transfers::add(&mut file_list, &msg, (*channel, path));
+                    }
                     if let Some((id, list)) = perms::channel(&msg, &perm_names) {
                         ui(Ui::Perms(id, list));
                     } else if matches!(msg, InMessage::PermList(_)) {
@@ -362,6 +405,8 @@ pub async fn run(
                                 Err(error) => tracing::debug!(%error, ?pic, "Picture not downloaded"),
                             }
                         });
+                    } else {
+                        transfers.connected(handle.0, file.size, file.stream);
                     }
                 }
                 StreamItem::FileUpload(handle, file) => {
@@ -371,6 +416,8 @@ pub async fn run(
                             let result = pictures::upload(&bytes, file.stream).await;
                             let _ = done.send(result.map(|_| pictures::hash(&bytes)));
                         });
+                    } else {
+                        transfers.connected(handle.0, file.seek_position, file.stream);
                     }
                 }
                 StreamItem::FiletransferFailed(handle, error) => {
@@ -378,6 +425,13 @@ pub async fn run(
                     files.active.remove(&handle.0);
                     if files.uploads.remove(&handle.0).is_some() {
                         toast(&ui, trf!("The server did not accept the avatar: {error}", error));
+                    } else {
+                        match error {
+                            // Said also after a successful transfer.
+                            tsclientlib::Error::CommandError(e) if e.error == TsError::FileTransferComplete => {}
+                            tsclientlib::Error::CommandError(e) => transfers.failed(handle.0, perms::refusal(&e, &perm_names)),
+                            e => transfers.failed(handle.0, e.to_string()),
+                        }
                     }
                 }
                 _ => {}
@@ -451,6 +505,27 @@ pub async fn run(
                             }
                         }
                     }
+                    Cmd::File(cmd, password) => match cmd {
+                        FileCmd::List { channel, folder: path } => {
+                            folder = Some((channel, path.clone(), password));
+                            refresh = Some((channel, path));
+                        }
+                        FileCmd::Download { channel, path, to } => transfers.download(channel, path, to, password),
+                        FileCmd::Upload { channel, folder, from, replace } => {
+                            if let Err(e) = transfers.upload(channel, &folder, from, password, replace) {
+                                toast(&ui, trf!("The file cannot be sent: {error}", error = e));
+                            }
+                        }
+                        FileCmd::NewFolder { channel, folder, name } => {
+                            let p = transfers::new_folder(channel, &transfers::join(&folder, &name), &password);
+                            asks.insert(p.send_with_result(&mut con)?.0, Ask::FilesChanged(channel, folder));
+                        }
+                        FileCmd::Delete { channel, folder, name } => {
+                            let p = transfers::delete(channel, &transfers::join(&folder, &name), &password);
+                            asks.insert(p.send_with_result(&mut con)?.0, Ask::FilesChanged(channel, folder));
+                        }
+                        FileCmd::Drop(id) => transfers.drop_job(id),
+                    },
                     Cmd::Admin(a) => match admin::command(con.get_state()?, &a) {
                         Ok(Some(packet)) => {
                             let ask = match a {
@@ -479,6 +554,7 @@ pub async fn run(
                 asks.insert(update.send_with_result(&mut con)?.0, Ask::Plain);
             }
             Step::Uploaded(Ok(_)) => {}
+            Step::Transferred(id, result) => refresh = transfers.finished(id, result),
             Step::Uploaded(Err(e)) => toast(&ui, trf!("Avatar not sent: {error}", error = e)),
             Step::Audio(packet) => {
                 if online && con.can_send_audio() {
@@ -494,12 +570,23 @@ pub async fn run(
                     let me = snap.clients.iter().find(|c| c.id == snap.own);
                     away.store(me.is_some_and(|c| c.away.is_some()), Relaxed);
                     files.want_visible(&snap);
+                    audio.forget_absent(&snap);
                     ui(Ui::Snapshot(snap));
                 }
                 if online {
                     files.start(&mut con);
+                    for (id, packet) in transfers.start() {
+                        asks.insert(packet.send_with_result(&mut con)?.0, Ask::Transfer(id));
+                    }
+                }
+                let list = transfers.view();
+                if list != shown {
+                    shown = list.clone();
+                    ui(Ui::Transfers(list));
                 }
                 let now = Voice {
+                    whispering: audio.whispering(),
+                    reply_to: audio.reply_to(),
                     talking: audio.talking(),
                     transmitting: audio.shared.transmitting.load(Relaxed) && con.can_send_audio(),
                 };
@@ -507,6 +594,14 @@ pub async fn run(
                     voice = now;
                     ui(Ui::Voice(voice.clone()));
                 }
+            }
+        }
+        // Read the folder again if it is still the one on screen.
+        if let (true, Some((channel, path)), Some((c, f, password))) = (online, refresh, &folder) {
+            if (channel, path.as_str()) == (*c, f.as_str()) {
+                file_list.clear();
+                let list = transfers::list(channel, &path, password);
+                asks.insert(list.send_with_result(&mut con)?.0, Ask::Files(channel, path));
             }
         }
     }

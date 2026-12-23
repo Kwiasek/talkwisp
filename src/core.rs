@@ -105,7 +105,10 @@ impl Core {
                     core.act(action);
                 }
             },
-            move |down| audio.shared.ptt_down.store(down, Relaxed),
+            move |held| {
+                audio.shared.ptt_down.store(held.talk, Relaxed);
+                audio.shared.whisper_down.store(held.whisper, Relaxed);
+            },
         );
         *core.hotkeys.lock().unwrap() = listener;
         Ok(core)
@@ -114,6 +117,12 @@ impl Core {
     pub fn act(&self, action: Action) {
         match action {
             Action::Ptt => {}
+            // The key is held while whispering; pressing it without a recipient deserves a hint.
+            Action::Whisper => {
+                if !self.audio.can_whisper() {
+                    (self.ui)(Ui::Toast(tr!("Right-click a person or a channel to choose who hears your whisper.").into()));
+                }
+            }
             Action::Mute => self.toggle_mute(),
             Action::Deafen => self.toggle_deaf(),
             Action::Away => self.send(Cmd::Away(!self.away.load(Relaxed))),
@@ -166,6 +175,11 @@ impl Core {
         if let Some(r) = &*self.session.lock().unwrap() {
             let _ = r.tx.send(cmd);
         }
+    }
+
+    pub fn file(&self, cmd: crate::transfers::FileCmd) {
+        let password = cmd.channel().and_then(|c| self.channel_password(c));
+        self.send(Cmd::File(cmd, password));
     }
 
     pub fn connect(

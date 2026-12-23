@@ -18,6 +18,9 @@ It is an independent project, not affiliated with or endorsed by TeamSpeak Syste
 ## Features
 
 - **Voice** with voice activation, push to talk and a separate volume for every person
+- **Echo cancellation**, so that others do not hear themselves from your speakers
+- **Whispering** to chosen people and channels, by holding a hotkey or with a switch
+- **Channel files**: sending, downloading, folders and deleting
 - **Chat** in the channel, on the server and in private, with clickable links
 - **Hotkeys** for talking and muting that also work in games
 - **Profiles and channels**: avatars, descriptions, group icons, and icons showing which channels you can join
@@ -41,6 +44,7 @@ Get a file from the [latest release](https://github.com/Kwiasek/talkwisp/release
 | Windows 10 and 11 | `Talkwisp-…-setup.exe`, or `…-windows-portable.zip` without installing |
 | Debian, Ubuntu, Mint | `talkwisp_…_amd64.deb`, then `sudo apt install ./talkwisp_…_amd64.deb` |
 | Fedora, openSUSE | `talkwisp-….x86_64.rpm`, then `sudo dnf install ./talkwisp-….x86_64.rpm` |
+| Arch Linux | `makepkg -si` in [`packaging/aur`](packaging/aur) |
 | Other Linux systems | `talkwisp-…-linux-x86_64.tar.gz` |
 
 The installer is not signed, so Windows SmartScreen may warn about it. You can compare the file with
@@ -51,8 +55,9 @@ To build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Good to know
 
-- There is no echo cancellation, so use headphones.
-- File transfer in channels and whispering are not supported yet.
+- Echo cancellation helps with speakers, but headphones still sound best.
+- To whisper, right-click people or channels and choose “Add to whisper”, then hold the whisper hotkey
+  set in the settings. Without a choice the hotkey answers the last person who whispered to you.
 - Talkwisp has its own identity, so a server sees you as a new person. To get your rank, ask an
   administrator for the group or use a privilege key.
 - Servers tie your permissions to the file `identity.json`. Keep a copy and never send it to anyone.

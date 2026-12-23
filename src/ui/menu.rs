@@ -43,6 +43,11 @@ impl Talkwisp {
         cx.notify();
     }
 
+    fn whisper_item(&self, target: Target) -> Item {
+        let label = if self.whispers_to(target) { tr!("Stop whispering here") } else { tr!("Add to whisper") };
+        item(label, move |this, _, cx| this.toggle_whisper(target, cx))
+    }
+
     fn client_items(&self, id: u16) -> Vec<Item> {
         let Some(c) = self.client(id) else { return Vec::new() };
         let act = |label, act: Act| {
@@ -58,6 +63,7 @@ impl Talkwisp {
         }
         let name = c.name.clone();
         items.push(item(tr!("Send a message"), move |this, w, cx| this.write_to(id, name.clone(), w, cx)));
+        items.push(self.whisper_item(Target::Client(id)));
         if c.can.poke {
             items.push(act(tr!("Poke"), Act::Poke));
         }
@@ -97,6 +103,10 @@ impl Talkwisp {
             items.push(item(tr!("Join"), move |this, w, cx| this.join(id, name.clone(), locked, w, cx)));
         }
         items.push(item(tr!("Details and description"), move |this, _, cx| this.open_channel(id, cx)));
+        if c.spacer.is_none() {
+            items.push(item(tr!("Files"), move |this, w, cx| this.open_files(id, "/".into(), w, cx)));
+            items.push(self.whisper_item(Target::Channel(id)));
+        }
         items.push(item(tr!("Permissions"), move |this, w, cx| this.open_perms(id, w, cx)));
         if c.can.modify {
             items.push(item(tr!("Edit…"), move |this, w, cx| this.open_edit(Some(id), 0, w, cx)).split());

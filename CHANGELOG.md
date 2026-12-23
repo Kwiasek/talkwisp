@@ -2,6 +2,13 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## 0.9.0
+
+- Echo cancellation, on by default; it can be turned off in the settings
+- Whispering to chosen people and channels, with its own hotkey; a whisper without a recipient is never sent to the channel
+- Channel files: browsing folders, sending (also by dropping files on the list), downloading and deleting
+- Profiles show "3.x" instead of "3.?.?" for Talkwisp users, and the Linux version introduces itself as Linux
+
 ## 0.8.1
 
 - Fixed: changing the microphone or the speakers while connected could freeze the program

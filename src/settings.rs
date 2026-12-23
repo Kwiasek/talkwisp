@@ -43,6 +43,10 @@ pub struct Settings {
     pub threshold_db: f32,
     pub mic_gain: f32,
     pub volume: f32,
+    /// Removes the sound of the speakers from the microphone.
+    pub echo_cancel: bool,
+    /// Whether other people's whispers are heard.
+    pub whispers: bool,
     pub hotkeys: Hotkeys,
     /// Event sounds.
     pub sounds: bool,
@@ -106,6 +110,8 @@ impl Default for Settings {
             threshold_db: -42.0,
             mic_gain: 1.0,
             volume: 1.0,
+            echo_cancel: true,
+            whispers: true,
             hotkeys: Hotkeys::default(),
             sounds: true,
             sounds_volume: 0.6,

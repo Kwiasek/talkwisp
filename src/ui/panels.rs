@@ -50,7 +50,7 @@ fn kind_name(kind: ChannelType) -> &'static str {
     KINDS.iter().find(|k| k.1 == kind).map_or("", |k| crate::i18n::tr(k.0))
 }
 
-fn title(t: impl Into<SharedString>) -> Div {
+pub(super) fn title(t: impl Into<SharedString>) -> Div {
     div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).truncate().child(t.into())
 }
 
@@ -58,11 +58,11 @@ fn heading(t: &'static str) -> Div {
     div().pt_2().font_weight(FontWeight::SEMIBOLD).child(t)
 }
 
-fn column() -> Div {
+pub(super) fn column() -> Div {
     div().flex().flex_col().gap_4()
 }
 
-fn row() -> Div {
+pub(super) fn row() -> Div {
     div().flex().flex_wrap().gap_2()
 }
 
@@ -74,7 +74,7 @@ fn fact(label: &'static str, value: impl Into<SharedString>) -> Div {
         .child(div().flex_1().min_w_0().child(value.into()))
 }
 
-fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, danger: bool) -> Stateful<Div> {
+pub(super) fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, danger: bool) -> Stateful<Div> {
     div()
         .id(id)
         .px_3()
@@ -541,6 +541,7 @@ impl Talkwisp {
                         this.close_modal(cx);
                         this.join(id, name.clone(), locked, w, cx);
                     })))
+                    .child(button("files", tr!("Files"), false).on_click(cx.listener(move |this, _, w, cx| this.open_files(id, "/".into(), w, cx))))
                     .child(button("perms", tr!("Permissions"), false).on_click(cx.listener(move |this, _, w, cx| this.open_perms(id, w, cx)))),
             )
             .child(heading(tr!("Manage")))
@@ -836,6 +837,7 @@ impl Talkwisp {
             Modal::Perms(id) => self.perms_view(*id, cx),
             Modal::Server => self.server_view(cx),
             Modal::Bans => self.bans_view(cx),
+            Modal::Files { channel, folder } => self.files_view(*channel, folder, cx),
             Modal::Act { name, act, .. } => self.act_view(name, *act, cx),
             Modal::Confirm { text, button, admin } => self.confirm_view(text, button, admin, cx),
             Modal::None | Modal::Settings | Modal::Password { .. } => return None,
@@ -880,6 +882,18 @@ impl Talkwisp {
             }
             "server" => self.open_server(window, cx),
             "password" => self.ask_password(3, "Quiet corner".into(), true, window, cx),
+            "files" => {
+                self.open_files(2, "/music".into(), window, cx);
+                let (list, transfers) = crate::demo::files();
+                self.files.list = Some(Ok(list));
+                self.files.transfers = transfers;
+                self.files.delete = Some("mix.mp3".into());
+            }
+            "whisper" => {
+                self.files.transfers = crate::demo::files().1;
+                self.toggle_whisper(menu::Target::Client(2), cx);
+                self.toggle_whisper(menu::Target::Channel(1), cx);
+            }
             "bans" => {
                 self.open_bans(cx);
                 self.bans = Some(crate::bans::demo());

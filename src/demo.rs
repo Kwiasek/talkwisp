@@ -6,12 +6,26 @@ use crate::model::{Badge, ChannelCan, ChannelView, ClientView, Entry, Details, G
 use crate::notices::Room;
 use crate::perms::PermView;
 use crate::pictures::Pic;
+use crate::transfers::{FileView, Stage, TransferView};
 use crate::session::{ChatMessage, RoomId, State, Ui, Voice};
 
 pub fn perms() -> Vec<PermView> {
     [("i_channel_needed_join_power", 50), ("i_channel_needed_modify_power", 75), ("i_icon_id", 5000)]
         .map(|(name, value)| PermView { name: name.into(), value })
         .into()
+}
+
+pub fn files() -> (Vec<FileView>, Vec<TransferView>) {
+    let f = |name: &str, size, folder| FileView { name: name.into(), size, changed: "21.12.2026 18:40".into(), folder };
+    let t = |id, name: &str, upload, done, stage| TransferView { id, name: name.into(), upload, done, total: 48_000_000, stage };
+    (
+        vec![f("Old recordings", 0, true), f("mix.mp3", 8_400_000, false), f("A very long file name that certainly does not fit in one line.zip", 912, false)],
+        vec![
+            t(1, "holiday.zip", true, 31_000_000, Stage::Running),
+            t(2, "mix.mp3", false, 48_000_000, Stage::Done),
+            t(3, "secret.txt", false, 0, Stage::Failed("You do not have permission to do this".into())),
+        ],
+    )
 }
 
 fn picture(pic: Pic, size: u32) -> Ui {
@@ -94,7 +108,7 @@ pub fn events() -> Vec<Ui> {
         }),
         picture(Pic::Icon(5000), 16),
         picture(Pic::Avatar("a".into()), 144),
-        Ui::Voice(Voice { talking: vec![2], transmitting: true }),
+        Ui::Voice(Voice { talking: vec![2], transmitting: true, whispering: vec![3], reply_to: Some(3) }),
         Ui::Notice(Room::Server, "Welcome to the server! Rules: [url]https://example.com/rules[/url]".into()),
         Ui::Notice(Room::Channel, "Alex joined the channel".into()),
         msg(RoomId::Channel, tr!("Channel"), "Alex", "Hey, look: https://example.com/film and www.example.org"),

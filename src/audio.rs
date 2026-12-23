@@ -14,6 +14,7 @@ use tsclientlib::audio::AudioHandler;
 use tsclientlib::ClientId;
 use tsproto_packets::packets::{AudioData, CodecType, InAudioBuf, OutAudio, OutPacket};
 
+use crate::echo::Echo;
 use crate::settings::{Settings, VoiceMode};
 use crate::sounds::Sound;
 
@@ -22,6 +23,22 @@ const RATE: u32 = 48_000;
 const FRAME: usize = 960;
 /// How many frames to keep sending after silence (300 ms), so word endings are not cut off.
 const HANGOVER: u32 = 15;
+
+/// The sound waiting for the echo canceller is limited to 200 ms.
+const PLAYED_LIMIT: usize = 9600;
+
+/// Who hears a whisper. Empty means the person who whispered last.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Targets {
+    pub channels: Vec<u64>,
+    pub clients: Vec<u16>,
+}
+
+impl Targets {
+    pub fn is_empty(&self) -> bool {
+        self.channels.is_empty() && self.clients.is_empty()
+    }
+}
 
 /// State shared with the audio threads.
 #[derive(Default)]
@@ -34,6 +51,16 @@ pub struct Shared {
     pub deaf: AtomicBool,
     pub transmitting: AtomicBool,
     pub ptt_down: AtomicBool,
+    pub whisper_to: Mutex<Targets>,
+    /// The whisper hotkey is held.
+    pub whisper_down: AtomicBool,
+    /// Whispering was switched on with the button.
+    pub whisper_on: AtomicBool,
+    /// Who whispers to us, and when the last packet came.
+    whispers: Mutex<HashMap<u16, Instant>>,
+    last_whisper: Mutex<Option<u16>>,
+    /// Sound sent to the speakers, for the echo canceller.
+    played: Mutex<Vec<f32>>,
     /// Event sounds being played: 48 kHz mono samples and the position.
     effects: Mutex<Vec<(Vec<f32>, usize)>>,
     output_ok: AtomicBool,
@@ -76,6 +103,11 @@ impl Audio {
     pub fn connect(&self, sink: mpsc::Sender<OutPacket>) {
         self.shared.handler.lock().unwrap().reset();
         self.shared.user_volume.lock().unwrap().clear();
+        // Numbers of people and channels belong to one connection.
+        // The switch stays on, so that speech meant for one person does not go to the channel.
+        *self.shared.whisper_to.lock().unwrap() = Targets::default();
+        *self.shared.last_whisper.lock().unwrap() = None;
+        self.shared.whispers.lock().unwrap().clear();
         *self.shared.sink.lock().unwrap() = Some(sink);
         let _ = self.tx.send(Cmd::Active(true));
     }
@@ -129,7 +161,17 @@ impl Audio {
             return;
         }
         let from = match packet.data().data() {
-            AudioData::S2C { from, .. } | AudioData::S2CWhisper { from, .. } => ClientId(*from),
+            AudioData::S2C { from, .. } => ClientId(*from),
+            AudioData::S2CWhisper { from, data, .. } => {
+                if !self.shared.config.lock().unwrap().whispers {
+                    return;
+                }
+                if data.len() > 1 {
+                    self.shared.whispers.lock().unwrap().insert(*from, Instant::now());
+                    *self.shared.last_whisper.lock().unwrap() = Some(*from);
+                }
+                ClientId(*from)
+            }
             _ => return,
         };
         let volume = self.shared.user_volume.lock().unwrap().get(&from).copied().unwrap_or(1.0);
@@ -140,6 +182,33 @@ impl Audio {
         if let Some(q) = handler.get_mut_queues().get_mut(&from) {
             q.volume = volume;
         }
+    }
+
+    pub fn reply_to(&self) -> Option<u16> {
+        *self.shared.last_whisper.lock().unwrap()
+    }
+
+    /// The server gives the numbers of people who left to others, who must not get the whisper.
+    pub fn forget_absent(&self, snap: &crate::model::Snapshot) {
+        let here = |id: &u16| snap.clients.iter().any(|c| c.id == *id);
+        let mut to = self.shared.whisper_to.lock().unwrap();
+        to.clients.retain(here);
+        to.channels.retain(|id| snap.channels.iter().any(|c| c.id == *id));
+        let mut last = self.shared.last_whisper.lock().unwrap();
+        *last = last.filter(here);
+    }
+
+    pub fn can_whisper(&self) -> bool {
+        !self.shared.whisper_to.lock().unwrap().is_empty() || self.shared.last_whisper.lock().unwrap().is_some()
+    }
+
+    /// People whispering to us right now.
+    pub fn whispering(&self) -> Vec<u16> {
+        let mut w = self.shared.whispers.lock().unwrap();
+        w.retain(|_, at| at.elapsed() < Duration::from_millis(400));
+        let mut v: Vec<u16> = w.keys().copied().collect();
+        v.sort_unstable();
+        v
     }
 
     pub fn talking(&self) -> Vec<u16> {
@@ -343,12 +412,20 @@ fn open_output(shared: &Arc<Shared>, name: Option<&str>) -> Result<Stream> {
             while ready[0].len() < frames {
                 mix.fill(0.0);
                 s.handler.lock().unwrap().fill_buffer(&mut mix);
-                let (volume, effects_volume) = {
+                let (volume, effects_volume, echo) = {
                     let c = s.config.lock().unwrap();
-                    (if s.deaf.load(Relaxed) { 0.0 } else { c.volume }, c.sounds_volume)
+                    (if s.deaf.load(Relaxed) { 0.0 } else { c.volume }, c.sounds_volume, c.echo_cancel)
                 };
                 mix.iter_mut().for_each(|x| *x *= volume);
                 mix_effects(&mut s.effects.lock().unwrap(), &mut mix, effects_volume);
+                if echo {
+                    let mut played = s.played.lock().unwrap();
+                    // Without a microphone nobody takes the sound away.
+                    if played.len() >= PLAYED_LIMIT {
+                        played.clear();
+                    }
+                    played.extend(mix.chunks_exact(2).map(|f| (f[0] + f[1]) / 2.0));
+                }
                 for (side, (r, out)) in res.iter_mut().zip(ready.iter_mut()).enumerate() {
                     let one: Vec<f32> = mix.iter().skip(side).step_by(2).copied().collect();
                     let mut tmp = Vec::new();
@@ -452,7 +529,15 @@ struct Capture {
     shared: Arc<Shared>,
     encoder: Encoder,
     gate: Gate,
-    sending: bool,
+    echo: Option<Echo>,
+    /// Where the current phrase goes.
+    sending: Option<Route>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Route {
+    Channel,
+    Whisper(Targets),
 }
 
 impl Capture {
@@ -464,42 +549,82 @@ impl Capture {
         )?;
         encoder.enable_inband_fec()?;
         encoder.set_packet_loss_perc(5)?;
-        Ok(Self { shared, encoder, gate: Gate::default(), sending: false })
+        Ok(Self { shared, encoder, gate: Gate::default(), echo: None, sending: None })
     }
 
     fn frame(&mut self, pcm: &mut [f32]) {
-        let (mode, threshold, gain) = {
+        let (mode, threshold, gain, cancel) = {
             let c = self.shared.config.lock().unwrap();
-            (c.mode, c.threshold_db, c.mic_gain)
+            (c.mode, c.threshold_db, c.mic_gain, c.echo_cancel)
         };
+        if cancel {
+            let mut played = std::mem::take(&mut *self.shared.played.lock().unwrap());
+            self.echo.get_or_insert_with(Echo::new).process(&mut played, pcm);
+        } else {
+            self.echo = None;
+        }
         for s in pcm.iter_mut() {
             *s = (*s * gain).clamp(-1.0, 1.0);
         }
         let level = rms_db(pcm);
         self.shared.level_db.store(level.to_bits(), Relaxed);
 
-        let open = self.gate.open(mode, level, threshold, self.shared.ptt_down.load(Relaxed))
-            && !self.shared.muted.load(Relaxed)
-            && !self.shared.deaf.load(Relaxed);
-        if open {
+        let held = self.shared.whisper_down.load(Relaxed);
+        let whisper = held || self.shared.whisper_on.load(Relaxed);
+        // The whisper hotkey works like push to talk in every mode.
+        let gate = self.gate.open(mode, level, threshold, self.shared.ptt_down.load(Relaxed)) || held;
+        let on = gate && !self.shared.muted.load(Relaxed) && !self.shared.deaf.load(Relaxed);
+        // A whisper without a recipient must never reach the channel.
+        let route = match (on, whisper) {
+            (false, _) => None,
+            (true, false) => Some(Route::Channel),
+            (true, true) => self.whisper_targets(held).map(Route::Whisper),
+        };
+        let open = route.is_some();
+        if self.sending != route {
+            if let Some(old) = self.sending.take() {
+                // An empty packet marks the end of speech.
+                self.send(&old, &[]);
+            }
+        }
+        if let Some(route) = &route {
             let mut buf = [0u8; 1275];
             match self.encoder.encode_float(pcm, &mut buf[..]) {
-                Ok(len) => self.send(&buf[..len]),
+                Ok(len) => self.send(route, &buf[..len]),
                 Err(error) => tracing::warn!(%error, "Opus encoder error"),
             }
-        } else if self.sending {
-            // An empty packet marks the end of speech.
-            self.send(&[]);
         }
-        self.sending = open;
+        self.sending = route;
         let connected = self.shared.sink.lock().unwrap().is_some();
         self.shared.transmitting.store(open && connected, Relaxed);
     }
 
-    fn send(&self, data: &[u8]) {
+    /// Only the hotkey answers the last person; the switch needs a chosen recipient.
+    fn whisper_targets(&self, held: bool) -> Option<Targets> {
+        let chosen = self.shared.whisper_to.lock().unwrap().clone();
+        if !chosen.is_empty() {
+            return Some(chosen);
+        }
+        if !held {
+            return None;
+        }
+        let last = (*self.shared.last_whisper.lock().unwrap())?;
+        Some(Targets { channels: Vec::new(), clients: vec![last] })
+    }
+
+    fn send(&self, route: &Route, data: &[u8]) {
         if let Some(sink) = &*self.shared.sink.lock().unwrap() {
-            let packet =
-                OutAudio::new(&AudioData::C2S { id: 0, codec: CodecType::OpusVoice, data });
+            let codec = CodecType::OpusVoice;
+            let packet = OutAudio::new(&match route {
+                Route::Channel => AudioData::C2S { id: 0, codec, data },
+                Route::Whisper(to) => AudioData::C2SWhisper {
+                    id: 0,
+                    codec,
+                    channels: to.channels.clone(),
+                    clients: to.clients.clone(),
+                    data,
+                },
+            });
             let _ = sink.try_send(packet);
         }
     }
@@ -579,6 +704,37 @@ mod tests {
         assert_eq!(sizes.len(), 4, "3 voice frames + end marker: {sizes:?}");
         assert!(sizes[3] < sizes[2]);
         assert!(!shared.transmitting.load(Relaxed));
+    }
+
+    #[test]
+    fn whispers_never_reach_the_channel() {
+        use tsproto_packets::packets::PacketType::{Voice, VoiceWhisper};
+        let shared = Arc::new(Shared::default());
+        let (tx, mut rx) = mpsc::channel(100);
+        *shared.sink.lock().unwrap() = Some(tx);
+        shared.config.lock().unwrap().mode = VoiceMode::Always;
+        let mut c = Capture::new(shared.clone()).unwrap();
+        let mut tone = vec![0.3; FRAME];
+        let mut kinds = |c: &mut Capture| {
+            c.frame(&mut tone);
+            std::iter::from_fn(|| rx.try_recv().ok()).map(|p| p.header().packet_type()).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(&mut c), [Voice]);
+        // Nobody chosen and nobody has whispered yet: silence, after ending the phrase.
+        shared.whisper_down.store(true, Relaxed);
+        assert_eq!(kinds(&mut c), [Voice]);
+        assert_eq!(kinds(&mut c), []);
+        *shared.last_whisper.lock().unwrap() = Some(9);
+        assert_eq!(c.whisper_targets(true).unwrap().clients, [9]);
+        shared.whisper_to.lock().unwrap().channels.push(4);
+        assert_eq!(c.whisper_targets(true).unwrap(), Targets { channels: vec![4], clients: vec![] });
+        assert_eq!(kinds(&mut c), [VoiceWhisper]);
+        // The end of the whisper goes to its recipients, then the voice returns to the channel.
+        shared.whisper_down.store(false, Relaxed);
+        assert_eq!(kinds(&mut c), [VoiceWhisper, Voice]);
+        shared.muted.store(true, Relaxed);
+        shared.whisper_down.store(true, Relaxed);
+        assert_eq!(kinds(&mut c), [Voice]);
     }
 
     #[test]
