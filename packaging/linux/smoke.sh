@@ -6,7 +6,7 @@ failed=0
 for view in main settings profile; do
   data="$(mktemp -d)"
   echo '{"look":"green","language":"en"}' > "$data/settings.json"
-  RUST_LOG=warn,gpui_platform_linux=info,gpui_renderer_wgpu=info TALKWISP_DATA="$data" TALKWISP_DEMO_VIEW=$view "$1" > "smoke/$view.txt" 2>&1 &
+  TALKWISP_DATA="$data" TALKWISP_DEMO_VIEW=$view "$1" > "smoke/$view.txt" 2>&1 &
   pid=$!
   sleep 8
   window="$(xwininfo -root -tree | awk '/"Talkwisp"/{print $1; exit}')"
@@ -15,7 +15,6 @@ for view in main settings profile; do
     echo "$view: the program has closed or has no window"
     exit 1
   fi
-  import -window root "smoke/$view-screen.png"
   xwd -silent -id "$window" | convert xwd:- "smoke/$view.png"
   colors="$(identify -format %k "smoke/$view.png")"
   echo "$view: $colors colors"

@@ -6,7 +6,7 @@
 
 A light voice chat client for TeamSpeak 3 servers, written in Rust.
 
-[Download](https://github.com/Kwiasek/talkwisp/releases/latest) · [Report a problem](https://github.com/Kwiasek/talkwisp/issues) · [Contribute](CONTRIBUTING.md)
+[Website](https://kwiasek.github.io/talkwisp/) · [Download](https://github.com/Kwiasek/talkwisp/releases/latest) · [Report a problem](https://github.com/Kwiasek/talkwisp/issues) · [Contribute](CONTRIBUTING.md)
 
 ![Main window](docs/main.png)
 
@@ -57,6 +57,7 @@ To build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md).
   administrator for the group or use a privilege key.
 - Servers tie your permissions to the file `identity.json`. Keep a copy and never send it to anyone.
   It is in `%APPDATA%\Talkwisp` on Windows and in `~/.config/talkwisp` on Linux.
+- On Ubuntu 22.04 the window stays empty without a graphics card, because its software Vulkan driver is too old.
 - On Linux the program needs Vulkan. Hotkeys outside the window work on X11; Wayland does not let programs
   watch the keyboard, so there they work only while an X11 program has the focus. Passwords are saved only
   if the desktop has a keyring, and GNOME needs an extension to show tray icons.

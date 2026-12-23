@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y $(cat packaging/linux/build-packages.txt) xvfb x11-apps x11-utils imagemagick mesa-vulkan-drivers dbus-x11 fonts-noto-core
+      - run: sudo apt-get update && sudo apt-get install -y $(cat packaging/linux/build-packages.txt)
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
       - run: cargo build --locked --features demo
@@ -28,9 +28,20 @@ jobs:
           name: linux-demo
           path: target/debug/talkwisp
           retention-days: 3
-      # The interface with sample data has to open and stay open.
-      - name: Open the window
-        run: xvfb-run -a -s "-screen 0 1280x860x24" dbus-run-session bash packaging/linux/smoke.sh target/debug/talkwisp
+  # The interface with sample data has to open, stay open and draw.
+  # The software Vulkan driver in Ubuntu 22.04 leaves the window empty, so this needs a newer system.
+  linux-window:
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y xvfb x11-apps x11-utils imagemagick mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0 libasound2t64 dbus-x11 fonts-noto-core
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-demo
+          path: demo
+      - run: chmod +x demo/talkwisp
+      - run: xvfb-run -a -s "-screen 0 1280x860x24" dbus-run-session bash packaging/linux/smoke.sh demo/talkwisp
       - uses: actions/upload-artifact@v4
         if: always()
         with:
