@@ -35,6 +35,7 @@ pub struct Shares {
     /// People in our channel, without us.
     near: Vec<u16>,
     own: u16,
+    channel: Option<u64>,
     parts: Parts,
     outgoing: Vec<(Option<u16>, Signal)>,
     shown: ShareView,
@@ -55,6 +56,7 @@ impl Shares {
             live: HashMap::new(),
             near: Vec::new(),
             own: 0,
+            channel: None,
             parts: Parts::default(),
             outgoing: Vec::new(),
             shown: ShareView::default(),
@@ -163,11 +165,21 @@ impl Shares {
 
     /// A message from another program. Only people in our channel can share and watch.
     pub fn signal(&mut self, from: u16, data: &str) {
-        if from == self.own || !self.near.contains(&from) {
+        if from == self.own {
             return;
         }
         let Some(signal) = self.parts.add(from, data) else { return };
+        // Messages can overtake the list of people. These two are harmless before the sender is on
+        // it: we answer what the whole channel was told, and show only people who are here.
+        if !self.near.contains(&from) && !matches!(signal, Signal::Live { .. } | Signal::Who) {
+            return;
+        }
         match signal {
+            Signal::Who => {
+                if let Some(h) = &self.host {
+                    self.outgoing.push((Some(from), Signal::Live { share: h.share }));
+                }
+            }
             Signal::Live { share } => {
                 self.live.insert(from, share);
             }
@@ -234,8 +246,15 @@ impl Shares {
     /// Follows who is in our channel: newcomers learn that we share, and those who left stop watching.
     pub fn people(&mut self, snap: &Snapshot) {
         let Some(me) = snap.clients.iter().find(|c| c.id == snap.own) else { return };
-        self.own = snap.own;
-        let near: Vec<u16> = snap.clients.iter().filter(|c| c.channel == me.channel && c.id != me.id).map(|c| c.id).collect();
+        let near = snap.clients.iter().filter(|c| c.channel == me.channel && c.id != me.id).map(|c| c.id).collect();
+        self.arrange(snap.own, me.channel, near);
+    }
+
+    fn arrange(&mut self, own: u16, channel: u64, near: Vec<u16>) {
+        self.own = own;
+        if self.channel.replace(channel) != Some(channel) {
+            self.outgoing.push((None, Signal::Who));
+        }
         if near == self.near {
             return;
         }
@@ -253,7 +272,7 @@ impl Shares {
     }
 
     fn show(&mut self) {
-        let mut live: Vec<u16> = self.live.keys().copied().collect();
+        let mut live: Vec<u16> = self.live.keys().filter(|id| self.near.contains(id)).copied().collect();
         live.sort_unstable();
         let viewers = self.host.as_ref().map(|h| h.viewers.lock().unwrap().iter().filter(|v| v.connected()).count());
         let now = ShareView { live, viewers, watching: self.watch.as_ref().map(|w| w.client) };
@@ -269,6 +288,7 @@ impl Shares {
         self.unwatch();
         self.live.clear();
         self.near.clear();
+        self.channel = None;
         self.outgoing.clear();
         self.parts = Parts::default();
         self.show();
@@ -288,6 +308,30 @@ mod tests {
     use crate::share::{signal, Item, Source, QUALITIES};
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     use std::sync::Arc;
+
+    #[test]
+    fn a_newcomer_learns_who_shares() {
+        let mut s = Shares::new(Arc::new(|_| {}), Audio::start(Settings::default(), |_| {}));
+        let say = |s: &mut Shares, from, signal: Signal| signal::pack(&signal, 1).iter().for_each(|p| s.signal(from, p));
+        // The news comes before the list of people.
+        say(&mut s, 5, Signal::Live { share: 9 });
+        assert!(s.shown.live.is_empty(), "nobody is here yet");
+        s.arrange(1, 10, vec![5]);
+        assert_eq!(s.shown.live, [5]);
+        assert_eq!(s.note(Note::Tick), [(None, Signal::Who)], "asks once after joining");
+        s.arrange(1, 10, vec![5, 6]);
+        assert!(s.note(Note::Tick).is_empty());
+        // The same people in another channel, and coming back to the server.
+        s.arrange(1, 11, vec![5, 6]);
+        assert_eq!(s.note(Note::Tick), [(None, Signal::Who)]);
+        s.reset();
+        assert!(s.shown.live.is_empty());
+        s.arrange(2, 11, vec![5]);
+        assert_eq!(s.note(Note::Tick), [(None, Signal::Who)]);
+        // Someone who does not share has nothing to answer.
+        say(&mut s, 5, Signal::Who);
+        assert!(s.note(Note::Tick).is_empty());
+    }
 
     /// Two programs on this computer, with the real screen, encoder and network.
     /// The test itself carries their messages, as the server would.
@@ -340,6 +384,11 @@ mod tests {
             println!("{seen} pictures, longest message in {longest} parts");
             assert!(a.shown.viewers == Some(1) && b.shown.watching == Some(1));
             assert!(seen > 20, "only {seen} pictures arrived");
+            // Someone who is not on the list yet asks and gets an answer.
+            for p in signal::pack(&Signal::Who, 999) {
+                a.signal(3, &p);
+            }
+            assert!(a.note(Note::Tick).iter().any(|m| matches!(m, (Some(3), Signal::Live { .. }))));
             // Leaving the channel ends it on both sides.
             a.ended(2);
             a.near.clear();

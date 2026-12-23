@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use base64::prelude::{Engine, BASE64_STANDARD_NO_PAD};
 use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
 use serde::{Deserialize, Serialize};
-use super::link::Nat;
 use tsclientlib::messages::c2s;
 use tsclientlib::{ClientId, InMessage, PluginTargetMode};
 use tsproto_packets::packets::OutCommand;
@@ -18,12 +17,30 @@ const PART: usize = 700;
 const MAX_PARTS: usize = 24;
 const MAX_TEXT: u64 = 64 * 1024;
 
+/// How the router on the way to the internet treats us; decides whether others can reach us.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Nat {
+    /// One public port for everyone, which direct connections need.
+    Usual,
+    /// Another public port for every recipient, so the port we tell others is wrong.
+    Strict,
+    /// No address server answered.
+    Blocked,
+    /// Only one address server answered, or the other program is older.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Signal {
     /// The sender shares their screen. `share` tells one sharing from the next.
     Live { share: u32 },
     Stop { share: u32 },
+    /// The sender has just come to the channel and asks who shares.
+    Who,
     /// The sender wants to watch. `call` marks one attempt to connect.
     Join { share: u32, call: u32 },
     Offer { call: u32, sdp: String, #[serde(default)] nat: Nat },

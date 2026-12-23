@@ -11,7 +11,8 @@ use str0m::media::{KeyframeRequestKind, MediaKind, Mid};
 use str0m::{Event, IceConnectionState};
 
 use super::codec::Decoder;
-use super::link::{Link, Nat};
+use super::link::Link;
+use super::signal::Nat;
 use super::sound::FRAME;
 use super::Screen;
 use crate::audio::Audio;
@@ -52,6 +53,7 @@ impl Drop for Watch {
 
 async fn run(sdp: String, other: Nat, screen: Screen, audio: Audio, answer: impl FnOnce(String, Nat), drawn: impl Fn() + Send + 'static) -> Result<()> {
     let mut link = Link::new(300_000).await?;
+    link.other_side(&sdp);
     let reply = link.rtc.sdp_api().accept_offer(SdpOffer::from_sdp_string(&sdp)?)?;
     answer(reply.to_sdp_string(), link.nat);
     tracing::info!(own = ?link.nat, ?other, "Watching: connecting");

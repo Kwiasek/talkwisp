@@ -15,7 +15,8 @@ use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 
 use super::capture::{Capture, Next};
 use super::codec::Encoder;
-use super::link::{Link, Nat};
+use super::link::Link;
+use super::signal::Nat;
 use super::{picture, sound, Item, Quality};
 
 pub const MAX_VIEWERS: usize = 5;
@@ -209,6 +210,7 @@ async fn serve(q: Quality, mut media: mpsc::Receiver<Media>, answered: oneshot::
     offer(text.to_sdp_string(), link.nat);
     tracing::info!(own = ?link.nat, "Viewer: offer sent");
     let (answer, other) = tokio::time::timeout(Duration::from_secs(20), answered).await??;
+    link.other_side(&answer);
     link.rtc.sdp_api().accept_answer(pending, SdpAnswer::from_sdp_string(&answer)?)?;
     tracing::info!(own = ?link.nat, ?other, "Viewer: connecting");
     link.rtc.bwe().set_bitrate(300_000.into(), (q.bitrate as u64 * 5 / 4).into());

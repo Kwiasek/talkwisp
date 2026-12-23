@@ -6,29 +6,14 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
-use serde::{Deserialize, Serialize};
 use str0m::net::{Protocol, Receive};
-use str0m::{Candidate, Event, Input, Output, Rtc, RtcConfig};
+use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
 use tokio::net::UdpSocket;
+
+use super::signal::Nat;
 
 /// They only tell us our address as seen from the internet; no pictures or sound go there.
 const STUN: [&str; 2] = ["stun.cloudflare.com:3478", "stun.l.google.com:19302"];
-
-/// How the router on the way to the internet treats us; decides whether others can reach us.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Nat {
-    /// One public port for everyone, which direct connections need.
-    Usual,
-    /// Another public port for every recipient, so the port we tell others is wrong.
-    Strict,
-    /// No address server answered.
-    Blocked,
-    /// Only one address server answered, or the other program is older.
-    #[default]
-    #[serde(other)]
-    Unknown,
-}
 
 fn nat(seen: &[SocketAddr]) -> Nat {
     match seen {
@@ -45,6 +30,58 @@ pub struct Link {
     socket: UdpSocket,
     local: SocketAddr,
     buf: Vec<u8>,
+    seen: Vec<SocketAddr>,
+    trace: Trace,
+}
+
+/// What happened on the way, for the log. Addresses are not written there.
+struct Trace {
+    begin: Instant,
+    state: IceConnectionState,
+    connected: bool,
+    /// Addresses the other side gave: in its own network and on the internet.
+    inner: Vec<SocketAddr>,
+    outer: Vec<SocketAddr>,
+    sent_inner: u32,
+    sent_outer: u32,
+    not_sent: u32,
+    from_known: u32,
+    from_other: u32,
+    refused: u32,
+    ignored: u32,
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        let t = &self.trace;
+        tracing::info!(
+            seconds = t.begin.elapsed().as_secs_f32(),
+            state = ?t.state,
+            connected = t.connected,
+            inner = t.inner.len(),
+            outer = t.outer.len(),
+            same_internet_address = t.outer.iter().any(|o| self.seen.iter().any(|s| s.ip() == o.ip())),
+            t.sent_inner, t.sent_outer, t.not_sent, t.from_known, t.from_other, t.refused, t.ignored,
+            "Connection summary"
+        );
+    }
+}
+
+/// Addresses of the wanted kind ("host" or "srflx") in a description of a connection.
+fn addresses(sdp: &str, kind: &str) -> Vec<SocketAddr> {
+    let mut list = Vec::new();
+    for line in sdp.lines().filter_map(|l| l.strip_prefix("a=candidate:")) {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if let [_, _, _, _, ip, port, "typ", k, ..] = f[..] {
+            if let (true, Ok(ip), Ok(port)) = (k == kind, ip.parse(), port.parse()) {
+                let a = SocketAddr::new(ip, port);
+                if !list.contains(&a) {
+                    list.push(a);
+                }
+            }
+        }
+    }
+    list
 }
 
 impl Link {
@@ -57,7 +94,27 @@ impl Link {
         for public in seen.iter().filter(|a| **a != local) {
             rtc.add_local_candidate(Candidate::server_reflexive(*public, local, "udp")?);
         }
-        Ok(Self { rtc, nat: nat(&seen), socket, local, buf: vec![0; 2000] })
+        let trace = Trace {
+            begin: Instant::now(),
+            state: IceConnectionState::New,
+            connected: false,
+            inner: Vec::new(),
+            outer: Vec::new(),
+            sent_inner: 0,
+            sent_outer: 0,
+            not_sent: 0,
+            from_known: 0,
+            from_other: 0,
+            refused: 0,
+            ignored: 0,
+        };
+        Ok(Self { rtc, nat: nat(&seen), socket, local, buf: vec![0; 2000], seen, trace })
+    }
+
+    /// Remembers where the other side should answer from.
+    pub fn other_side(&mut self, sdp: &str) {
+        self.trace.inner = addresses(sdp, "host");
+        self.trace.outer = addresses(sdp, "srflx");
     }
 
     /// Sends what is waiting and collects events. Returns when to come back.
@@ -67,9 +124,23 @@ impl Link {
                 Output::Timeout(at) => return Ok(at),
                 Output::Transmit(t) => {
                     // A lost packet is sent again by the protocol; an unreachable address is not the end.
-                    let _ = self.socket.send_to(&t.contents, t.destination).await;
+                    let ok = self.socket.send_to(&t.contents, t.destination).await.is_ok();
+                    let trace = &mut self.trace;
+                    trace.not_sent += !ok as u32;
+                    if trace.outer.contains(&t.destination) {
+                        trace.sent_outer += ok as u32;
+                    } else {
+                        trace.sent_inner += ok as u32;
+                    }
                 }
-                Output::Event(e) => events.push(e),
+                Output::Event(e) => {
+                    match &e {
+                        Event::IceConnectionStateChange(s) => self.trace.state = *s,
+                        Event::Connected => self.trace.connected = true,
+                        _ => {}
+                    }
+                    events.push(e);
+                }
             }
         }
     }
@@ -80,17 +151,27 @@ impl Link {
         let now = Instant::now();
         match got {
             Ok(Ok((n, source))) => {
+                if self.trace.outer.contains(&source) || self.trace.inner.contains(&source) {
+                    self.trace.from_known += 1;
+                } else {
+                    self.trace.from_other += 1;
+                }
                 // Anything may come to an open port.
                 if let Ok(contents) = self.buf[..n].try_into() {
                     let r = Receive { proto: Protocol::Udp, source, destination: self.local, contents };
                     let input = Input::Receive(now, r);
                     if self.rtc.accepts(&input) {
                         self.rtc.handle_input(input)?;
+                    } else {
+                        self.trace.ignored += 1;
                     }
                 }
             }
             // Windows reports here that an earlier packet was not delivered.
-            Ok(Err(_)) => self.rtc.handle_input(Input::Timeout(now))?,
+            Ok(Err(_)) => {
+                self.trace.refused += 1;
+                self.rtc.handle_input(Input::Timeout(now))?;
+            }
             Err(_) => self.rtc.handle_input(Input::Timeout(now))?,
         }
         Ok(())
@@ -187,6 +268,17 @@ mod tests {
     }
 
     #[test]
+    fn addresses_are_found_in_the_description() {
+        let side = |n| Side::new(n, Router::Usual, Instant::now());
+        let mut a = side(1);
+        let mut changes = a.rtc.sdp_api();
+        changes.add_media(str0m::media::MediaKind::Video, str0m::media::Direction::SendOnly, None, None, None);
+        let text = changes.apply().unwrap().0.to_sdp_string();
+        assert_eq!((addresses(&text, "host"), addresses(&text, "srflx")), (vec![a.local], vec![a.public]));
+        assert!(addresses("a=candidate:x\na=candidate:1 1 udp 1 nonsense 5 typ host", "host").is_empty());
+    }
+
+    #[test]
     fn routers_are_recognised() {
         let a = |s: &str| s.parse::<SocketAddr>().unwrap();
         let (x, y) = (a("198.51.100.1:4000"), a("198.51.100.1:4001"));
@@ -242,7 +334,8 @@ mod tests {
         }
     }
 
-    fn connects(first: Router, second: Router) -> bool {
+    /// `delay` in milliseconds one way; every `lost`-th packet disappears (0: none).
+    fn connects(first: Router, second: Router, delay: u64, lost: usize) -> bool {
         use str0m::media::{Direction, MediaKind};
         let begin = Instant::now();
         let mut sides = [Side::new(1, first, begin), Side::new(2, second, begin)];
@@ -253,27 +346,42 @@ mod tests {
         let answer = sides[1].rtc.sdp_api().accept_offer(offer).unwrap();
         let answer = str0m::change::SdpAnswer::from_sdp_string(&answer.to_sdp_string()).unwrap();
         sides[0].rtc.sdp_api().accept_answer(pending, answer).unwrap();
+        let mut way: Vec<(u64, usize, SocketAddr, Vec<u8>)> = Vec::new();
+        let mut count = 0;
         for step in 0..1500 {
             let now = begin + Duration::from_millis(step * 10);
+            let (here, still): (Vec<_>, Vec<_>) = way.into_iter().partition(|p| p.0 <= step * 10);
+            way = still;
+            for (_, to, from, data) in here {
+                let side = &mut sides[to];
+                if side.lets_in(from, side.public) {
+                    let r = Receive { proto: Protocol::Udp, source: from, destination: side.local, contents: data[..].try_into().unwrap() };
+                    side.rtc.handle_input(Input::Receive(now, r)).unwrap();
+                }
+            }
             for i in 0..2 {
                 sides[i].rtc.handle_input(Input::Timeout(now)).unwrap();
                 loop {
                     match sides[i].rtc.poll_output().unwrap() {
                         Output::Timeout(_) => break,
-                        Output::Event(e) => sides[i].connected |= matches!(e, Event::Connected),
+                        Output::Event(e) => {
+                            if let Event::IceConnectionStateChange(s) = &e {
+                                println!("  side {i} at {} ms: {s:?}", step * 10);
+                            }
+                            sides[i].connected |= matches!(e, Event::Connected);
+                        }
                         Output::Transmit(t) => {
                             let from = sides[i].leave(t.destination);
-                            let other = &mut sides[1 - i];
-                            if other.lets_in(from, t.destination) {
-                                let r = Receive { proto: Protocol::Udp, source: from, destination: other.local, contents: t.contents[..].try_into().unwrap() };
-                                other.rtc.handle_input(Input::Receive(now, r)).unwrap();
+                            count += 1;
+                            if t.destination == sides[1 - i].public && (lost == 0 || count % lost != 0) {
+                                way.push((step * 10 + delay, 1 - i, from, t.contents.to_vec()));
                             }
                         }
                     }
                 }
             }
             if sides.iter().all(|s| s.connected) {
-                println!("{first:?} and {second:?}: connected after {} ms", step * 10);
+                println!("{first:?} and {second:?}, delay {delay}, lost {lost}: connected after {} ms", step * 10);
                 return true;
             }
         }
@@ -283,9 +391,12 @@ mod tests {
 
     #[test]
     fn usual_routers_let_the_connection_through() {
-        assert!(connects(Router::Usual, Router::Usual));
+        assert!(connects(Router::Usual, Router::Usual, 0, 0));
+        for (delay, lost) in [(10, 0), (30, 0), (80, 0), (30, 5), (30, 3)] {
+            assert!(connects(Router::Usual, Router::Usual, delay, lost), "delay {delay}, lost {lost}");
+        }
         // Known limit: here only a server in the middle helps.
-        assert!(!connects(Router::Usual, Router::Strict));
-        assert!(!connects(Router::Strict, Router::Usual));
+        assert!(!connects(Router::Usual, Router::Strict, 20, 0));
+        assert!(!connects(Router::Strict, Router::Usual, 20, 0));
     }
 }
