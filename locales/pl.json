@@ -327,5 +327,15 @@
   "Too many people are watching already": "Ogląda już zbyt wiele osób",
   "The connection was lost": "Połączenie zostało przerwane",
   "No direct connection could be made. One of the networks probably does not allow it.": "Nie udało się połączyć bezpośrednio. Prawdopodobnie nie pozwala na to jedna z sieci.",
-  "This window is already closed": "To okno jest już zamknięte"
+  "This window is already closed": "To okno jest już zamknięte",
+  "Identity": "Tożsamość",
+  "Show or import from TeamSpeak…": "Pokaż lub importuj z TeamSpeaka…",
+  "Import from TeamSpeak…": "Importuj z TeamSpeaka…",
+  "Restore the previous one": "Przywróć poprzednią",
+  "Identity changed. It will be used the next time you connect.": "Zmieniono tożsamość. Zadziała przy następnym połączeniu.",
+  "Servers recognise you by it and tie your groups and permissions to it.": "Po niej rozpoznają Cię serwery i do niej przypisują Twoje grupy i uprawnienia.",
+  "To keep your groups from TeamSpeak, open Tools → Identities there, right-click your identity, export it to a file and import that file here.": "Aby zachować grupy z TeamSpeaka, otwórz w nim Narzędzia → Tożsamości, kliknij swoją prawym przyciskiem, wyeksportuj ją do pliku i zaimportuj ten plik tutaj.",
+  "Your current identity is kept, so you can go back to it. Do not give the file to anyone: whoever has it can pretend to be you.": "Obecna tożsamość zostanie zachowana, więc możesz do niej wrócić. Nie dawaj nikomu tego pliku: kto go ma, może się pod Ciebie podszyć.",
+  "This file has no TeamSpeak identity": "W tym pliku nie ma tożsamości TeamSpeaka",
+  "The current identity could not be kept": "Nie udało się zachować obecnej tożsamości"
 }

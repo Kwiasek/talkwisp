@@ -233,7 +233,7 @@ impl Core {
                     identity,
                 };
                 let save = move |id: &_| {
-                    if let Err(error) = store.save_identity(id) {
+                    if let Err(error) = store.save_level(id) {
                         tracing::error!(%error, "Identity not saved");
                     }
                 };
@@ -280,6 +280,18 @@ impl Core {
 
     pub fn dir(&self) -> &Path {
         self.store.dir()
+    }
+
+    pub fn identity_state(&self) -> anyhow::Result<(String, bool)> {
+        self.store.identity_state()
+    }
+
+    pub fn import_identity(&self, file: &Path) -> anyhow::Result<()> {
+        self.store.replace_identity(&crate::identity::read(file)?)
+    }
+
+    pub fn restore_identity(&self) -> anyhow::Result<()> {
+        self.store.restore_identity()
     }
 
     pub fn check_update(&self) {

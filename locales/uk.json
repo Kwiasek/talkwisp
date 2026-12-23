@@ -327,5 +327,15 @@
   "Too many people are watching already": "Забагато людей уже дивляться",
   "The connection was lost": "З’єднання втрачено",
   "No direct connection could be made. One of the networks probably does not allow it.": "Не вдалося встановити пряме з’єднання. Імовірно, одна з мереж цього не дозволяє.",
-  "This window is already closed": "Це вікно вже закрите"
+  "This window is already closed": "Це вікно вже закрите",
+  "Identity": "Ідентичність",
+  "Show or import from TeamSpeak…": "Показати або імпортувати з TeamSpeak…",
+  "Import from TeamSpeak…": "Імпортувати з TeamSpeak…",
+  "Restore the previous one": "Відновити попередню",
+  "Identity changed. It will be used the next time you connect.": "Ідентичність змінено. Вона діятиме під час наступного з’єднання.",
+  "Servers recognise you by it and tie your groups and permissions to it.": "За нею сервери впізнають вас і до неї прив’язують ваші групи та дозволи.",
+  "To keep your groups from TeamSpeak, open Tools → Identities there, right-click your identity, export it to a file and import that file here.": "Щоб зберегти групи з TeamSpeak, відкрийте там Інструменти → Ідентичності, клацніть свою правою кнопкою, експортуйте її у файл та імпортуйте його тут.",
+  "Your current identity is kept, so you can go back to it. Do not give the file to anyone: whoever has it can pretend to be you.": "Поточна ідентичність зберігається, тож до неї можна повернутися. Нікому не давайте цей файл: хто його має, може видати себе за вас.",
+  "This file has no TeamSpeak identity": "У цьому файлі немає ідентичності TeamSpeak",
+  "The current identity could not be kept": "Не вдалося зберегти поточну ідентичність"
 }

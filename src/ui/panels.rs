@@ -883,6 +883,7 @@ impl Talkwisp {
             Modal::Bans => self.bans_view(cx),
             Modal::Files { channel, folder } => self.files_view(*channel, folder, cx),
             Modal::Share => self.share_view(cx),
+            Modal::Identity => self.identity_view(cx),
             Modal::Act { name, act, .. } => self.act_view(name, *act, cx),
             Modal::Confirm { text, button, admin } => self.confirm_view(text, button, admin, cx),
             Modal::None | Modal::Settings | Modal::Password { .. } => return None,
@@ -905,6 +906,10 @@ impl Talkwisp {
         };
         match view {
             "settings" => self.open_settings(cx),
+            "identity" => {
+                self.open_identity(cx);
+                self.own_identity = Some(("dGVzdC1pZGVudGl0eS1vZi1kZW1v=".into(), true));
+            }
             "me" => self.open_profile(1, window, cx),
             "profile" => {
                 self.open_profile(2, window, cx);

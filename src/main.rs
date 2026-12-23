@@ -15,6 +15,7 @@ mod rights;
 mod share;
 mod transfers;
 mod hotkeys;
+mod identity;
 mod model;
 mod notices;
 mod perms;

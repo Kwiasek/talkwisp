@@ -4,6 +4,7 @@ Versions follow [semantic versioning](https://semver.org).
 
 ## Unreleased
 
+- An identity exported from TeamSpeak can be imported in the settings, so you keep your groups and permissions
 - Trial: sharing a screen or a window with sound, directly between Talkwisp users in one channel. Sharing needs Windows, watching works on Linux too
 
 ## 0.9.1

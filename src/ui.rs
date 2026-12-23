@@ -2,6 +2,7 @@
 
 mod look;
 mod files;
+mod identity;
 mod share;
 mod menu;
 mod motion;
@@ -98,6 +99,7 @@ enum Modal {
     Bans,
     Files { channel: u64, folder: String },
     Share,
+    Identity,
     Server,
     Act { id: u16, name: String, act: panels::Act },
     Confirm { text: String, button: &'static str, admin: Admin },
@@ -129,6 +131,8 @@ pub struct Talkwisp {
     show_all: bool,
     files: files::Files,
     share: share::Sharing,
+    /// Unique ID, and whether an earlier identity can be restored.
+    own_identity: Option<(String, bool)>,
     stream_volume: Entity<SliderState>,
     rooms: Vec<ChatRoom>,
     room: RoomId,
@@ -476,6 +480,7 @@ impl Talkwisp {
             show_all: s.show_all,
             files: Default::default(),
             share: Default::default(),
+            own_identity: None,
             stream_volume,
             rooms: Vec::new(),
             room: RoomId::Channel,
@@ -1868,6 +1873,8 @@ impl Talkwisp {
                     cx.notify();
                 }))
             })))
+            .child(heading(tr!("Identity")))
+            .child(div().flex().child(chip("identity", tr!("Show or import from TeamSpeak…"), false).on_click(cx.listener(|this, _, _, cx| this.open_identity(cx)))))
             .child(heading(tr!("About")))
             .child(self.about_view(cx))
             .child(primary("done", tr!("Done")).on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))))
