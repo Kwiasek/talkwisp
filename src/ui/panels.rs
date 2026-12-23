@@ -75,11 +75,11 @@ fn fact(label: &'static str, value: impl Into<SharedString>) -> Div {
 }
 
 pub(super) fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, danger: bool) -> Stateful<Div> {
-    div()
+    super::look::drop(div())
         .id(id)
         .px_3()
         .py(px(7.))
-        .rounded(r(10.))
+        .rounded(r(17.))
         .cursor_pointer()
         .bg(if danger { p().danger_soft(0x26) } else { hover() })
         .text_color(rgb(if danger { p().danger } else { p().ink }))
@@ -480,7 +480,7 @@ impl Talkwisp {
         } else {
             let granted = c.talk_granted;
             view = view
-                .child(field(tr!("Volume of this person"), Slider::new(&self.user_volume)))
+                .child(field(tr!("Volume of this person"), slider::slider(&self.user_volume)))
                 .child(div().text_color(rgb(p().muted)).child(format!("{:.0}%", v * 100.)))
                 .child(
                     row()

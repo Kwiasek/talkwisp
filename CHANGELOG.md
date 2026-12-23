@@ -2,6 +2,12 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## 0.11.0
+
+- New glass look: bright edges, depth and livelier colors behind the panels, which also show through dialogs and menus. The legacy themes stay flat
+- Sliders have a pill that turns into a drop of glass while it is held
+- The volume of a watched screen can be changed by dragging, and quick clicks on its bar no longer switch the full screen
+
 ## 0.10.1
 
 - After quick clicking on the mute button others could still see you as muted and not hear you, although the program showed the microphone as on. Every change is now confirmed by the server and sent again if it was refused

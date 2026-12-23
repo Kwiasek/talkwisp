@@ -177,6 +177,7 @@ impl Talkwisp {
         let id = self.share.view.watching?;
         let name = self.client(id).map(|c| c.name.clone()).unwrap_or_default();
         let wide = self.share.wide;
+        let dragging = cx.has_active_drag();
         Some(
             div()
                 .id("watched")
@@ -205,12 +206,15 @@ impl Talkwisp {
                 }))
                 .child(
                     div()
+                        .id("watched-bar")
+                        // Quick clicks here are not a double click on the picture.
+                        .on_click(|_, _, cx| cx.stop_propagation())
                         .absolute()
                         .bottom_3()
                         .left_3()
                         .right_3()
-                        .invisible()
-                        .group_hover("watched", |s| s.visible())
+                        // Nothing counts as hovered during a drag, and a hidden volume slider would stop following the mouse.
+                        .when(!dragging, |d| d.invisible().group_hover("watched", |s| s.visible()))
                         .px_4()
                         .py_2()
                         .rounded(r(14.))
@@ -221,7 +225,7 @@ impl Talkwisp {
                         .gap_3()
                         .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                         .child(icon("vol", rgb(0xffffff), 18.))
-                        .child(div().w(px(110.)).child(Slider::new(&self.stream_volume)))
+                        .child(div().w(px(110.)).child(slider::slider(&self.stream_volume)))
                         .child(self.round_with("wide", if wide { "min" } else { "expand" }, 32., 0xffffff, rgba(0xffffff22), rgba(0xffffff44)).on_click(
                             cx.listener(move |this, _, w, cx| {
                                 cx.stop_propagation();
