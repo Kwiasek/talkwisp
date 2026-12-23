@@ -1,0 +1,655 @@
+//! Microphone -> Opus -> network, and network -> speakers.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::{mpsc as std_mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, Result};
+use audiopus::coder::Encoder;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{Device, SampleFormat, Stream};
+use tokio::sync::mpsc;
+use tsclientlib::audio::AudioHandler;
+use tsclientlib::ClientId;
+use tsproto_packets::packets::{AudioData, CodecType, InAudioBuf, OutAudio, OutPacket};
+
+use crate::settings::{Settings, VoiceMode};
+use crate::sounds::Sound;
+
+const RATE: u32 = 48_000;
+/// 20 ms at 48 kHz, mono.
+const FRAME: usize = 960;
+/// How many frames to keep sending after silence (300 ms), so word endings are not cut off.
+const HANGOVER: u32 = 15;
+
+/// State shared with the audio threads.
+#[derive(Default)]
+pub struct Shared {
+    handler: Mutex<AudioHandler<ClientId>>,
+    user_volume: Mutex<HashMap<ClientId, f32>>,
+    sink: Mutex<Option<mpsc::Sender<OutPacket>>>,
+    config: Mutex<Settings>,
+    pub muted: AtomicBool,
+    pub deaf: AtomicBool,
+    pub transmitting: AtomicBool,
+    pub ptt_down: AtomicBool,
+    /// Event sounds being played: 48 kHz mono samples and the position.
+    effects: Mutex<Vec<(Vec<f32>, usize)>>,
+    output_ok: AtomicBool,
+    input_failed: AtomicBool,
+    output_failed: AtomicBool,
+    level_db: AtomicU32,
+}
+
+enum Cmd {
+    Configure,
+    Active(bool),
+    Test(bool),
+}
+
+#[derive(Clone)]
+pub struct Audio {
+    pub shared: Arc<Shared>,
+    tx: std_mpsc::Sender<Cmd>,
+}
+
+impl Audio {
+    /// `on_error` gets a message when a device cannot be opened.
+    pub fn start(settings: Settings, on_error: impl Fn(String) + Send + 'static) -> Self {
+        let shared = Arc::new(Shared::default());
+        *shared.config.lock().unwrap() = settings;
+        let (tx, rx) = std_mpsc::channel();
+        let s = shared.clone();
+        std::thread::Builder::new()
+            .name("audio".into())
+            .spawn(move || device_loop(s, rx, on_error))
+            .expect("cannot start the audio thread");
+        Self { shared, tx }
+    }
+
+    pub fn configure(&self, settings: Settings) {
+        *self.shared.config.lock().unwrap() = settings;
+        let _ = self.tx.send(Cmd::Configure);
+    }
+
+    pub fn connect(&self, sink: mpsc::Sender<OutPacket>) {
+        self.shared.handler.lock().unwrap().reset();
+        self.shared.user_volume.lock().unwrap().clear();
+        *self.shared.sink.lock().unwrap() = Some(sink);
+        let _ = self.tx.send(Cmd::Active(true));
+    }
+
+    pub fn disconnect(&self) {
+        *self.shared.sink.lock().unwrap() = None;
+        self.shared.handler.lock().unwrap().reset();
+        let _ = self.tx.send(Cmd::Active(false));
+    }
+
+    pub fn effect(&self, sound: Sound) {
+        if !self.shared.config.lock().unwrap().sounds {
+            return;
+        }
+        // While deafened, only confirmations of the user's own switches are heard.
+        if self.shared.deaf.load(Relaxed) && !sound.is_own_action() {
+            return;
+        }
+        let mut effects = self.shared.effects.lock().unwrap();
+        if effects.len() < 4 {
+            effects.push((sound.samples(), 0));
+        }
+    }
+
+    /// Waits for event sounds to finish; used when closing the program.
+    pub fn drain(&self) {
+        let until = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < until && !self.shared.effects.lock().unwrap().is_empty() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The tail is already in the sound card's buffer.
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    /// Microphone level preview in the settings.
+    pub fn test(&self, on: bool) {
+        let _ = self.tx.send(Cmd::Test(on));
+    }
+
+    pub fn level_db(&self) -> f32 {
+        f32::from_bits(self.shared.level_db.load(Relaxed))
+    }
+
+    pub fn set_user_volume(&self, id: ClientId, volume: f32) {
+        self.shared.user_volume.lock().unwrap().insert(id, volume);
+    }
+
+    pub fn play(&self, packet: InAudioBuf) {
+        // Without a working output nobody drains the queues.
+        if !self.shared.output_ok.load(Relaxed) {
+            return;
+        }
+        let from = match packet.data().data() {
+            AudioData::S2C { from, .. } | AudioData::S2CWhisper { from, .. } => ClientId(*from),
+            _ => return,
+        };
+        let volume = self.shared.user_volume.lock().unwrap().get(&from).copied().unwrap_or(1.0);
+        let mut handler = self.shared.handler.lock().unwrap();
+        if let Err(error) = handler.handle_packet(from, packet) {
+            tracing::debug!(%error, "Rejected audio packet");
+        }
+        if let Some(q) = handler.get_mut_queues().get_mut(&from) {
+            q.volume = volume;
+        }
+    }
+
+    pub fn talking(&self) -> Vec<u16> {
+        let mut v: Vec<u16> =
+            self.shared.handler.lock().unwrap().get_queues().keys().map(|c| c.0).collect();
+        v.sort_unstable();
+        v
+    }
+}
+
+/// Names of the microphones and speakers.
+///
+/// Runs on its own thread because cpal switches COM on the calling thread to apartment mode.
+/// The thread pool is shared with Windows, which cannot open the microphone on such a thread.
+pub fn device_names() -> (Vec<String>, Vec<String>) {
+    std::thread::spawn(list_devices).join().unwrap_or_default()
+}
+
+fn list_devices() -> (Vec<String>, Vec<String>) {
+    let host = cpal::default_host();
+    let names = |it: Vec<Device>| {
+        it.iter().filter_map(|d| d.description().ok().map(|d| d.name().to_string())).collect()
+    };
+    (
+        names(host.input_devices().map(|d| d.collect()).unwrap_or_default()),
+        names(host.output_devices().map(|d| d.collect()).unwrap_or_default()),
+    )
+}
+
+fn device_loop(shared: Arc<Shared>, rx: std_mpsc::Receiver<Cmd>, on_error: impl Fn(String)) {
+    let (mut active, mut test) = (false, false);
+    let mut input: Option<Stream> = None;
+    let mut output: Option<Stream> = None;
+    let mut opened = (None, None);
+    let mut retry_at = Instant::now();
+    let mut reported = false;
+    let mut failures = 0u32;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(10)) {
+            Ok(Cmd::Active(on)) => {
+                active = on;
+                reported = false;
+                retry_at = Instant::now();
+            }
+            Ok(Cmd::Test(on)) => {
+                test = on;
+                retry_at = Instant::now();
+            }
+            Ok(Cmd::Configure) => {
+                let c = shared.config.lock().unwrap();
+                let wanted = (c.input_device.clone(), c.output_device.clone());
+                if wanted != opened {
+                    (input, output) = (None, None);
+                    reported = false;
+                    retry_at = Instant::now();
+                }
+            }
+            Err(std_mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std_mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+
+        // The disconnect sound has to play after the connection has ended.
+        let effects = !shared.effects.lock().unwrap().is_empty();
+        let want_output = active || effects;
+        if want_output && output.is_none() && !reported {
+            retry_at = Instant::now();
+        }
+
+        // The microphone is open only while connected or being tested in the settings.
+        if !active && !test {
+            input = None;
+            shared.transmitting.store(false, Relaxed);
+        }
+        if !want_output {
+            output = None;
+        }
+        // A microphone failure must not stop the speakers, or the other way round.
+        for (failed, stream) in [(&shared.input_failed, &mut input), (&shared.output_failed, &mut output)] {
+            if failed.swap(false, Relaxed) {
+                *stream = None;
+                retry_at = Instant::now() + Duration::from_millis(500);
+            }
+        }
+        if Instant::now() >= retry_at {
+            retry_at = Instant::now() + Duration::from_secs(3);
+            let c = shared.config.lock().unwrap().clone();
+            opened = (c.input_device.clone(), c.output_device.clone());
+            let mut errors = Vec::new();
+            if input.is_none() && (active || test) {
+                match open_input(&shared, c.input_device.as_deref()) {
+                    Ok(s) => input = Some(s),
+                    Err(e) => errors.push(trf!("Microphone: {error}", error = e)),
+                }
+            }
+            if output.is_none() && want_output {
+                match open_output(&shared, c.output_device.as_deref()) {
+                    Ok(s) => output = Some(s),
+                    Err(e) => errors.push(trf!("Speakers: {error}", error = e)),
+                }
+            }
+            if errors.is_empty() {
+                failures = 0;
+            } else {
+                failures += 1;
+                tracing::warn!(failures, "{}", errors.join(". "));
+                // The system has momentary errors; the first failure is retried quietly.
+                if failures == 1 {
+                    retry_at = Instant::now() + Duration::from_millis(300);
+                } else {
+                    shared.effects.lock().unwrap().clear();
+                    if !reported {
+                        reported = true;
+                        on_error(errors.join(". "));
+                    }
+                }
+            }
+        }
+        shared.output_ok.store(output.is_some(), Relaxed);
+    }
+}
+
+/// The chosen device, or the default one when it is missing.
+fn pick(devices: Vec<Device>, name: Option<&str>, default: Option<Device>) -> Option<Device> {
+    name.and_then(|n| {
+        devices.into_iter().find(|d| d.description().is_ok_and(|x| x.name() == n))
+    })
+    .or(default)
+}
+
+/// Whether the stream has to be reopened. Some drivers report a lost buffer
+/// a dozen times a second although the sound keeps flowing.
+fn breaks_stream(error: &cpal::Error) -> bool {
+    use cpal::ErrorKind::*;
+    !matches!(error.kind(), Xrun | DeviceChanged | RealtimeDenied)
+}
+
+fn open_input(shared: &Arc<Shared>, name: Option<&str>) -> Result<Stream> {
+    let host = cpal::default_host();
+    let devices = host.input_devices()?.collect();
+    let device = pick(devices, name, host.default_input_device())
+        .ok_or_else(|| anyhow!(tr!("device not found")))?;
+    let config = device.default_input_config()?;
+    if config.sample_format() != SampleFormat::F32 {
+        return Err(anyhow!(trf!("unsupported format {format}", format = config.sample_format())));
+    }
+    let channels = config.channels() as usize;
+    let mut resampler = Resampler::new(config.sample_rate(), RATE);
+    let mut capture = Capture::new(shared.clone())?;
+    let (mut mono, mut pending) = (Vec::new(), Vec::new());
+    let failed = shared.clone();
+    let stream = device.build_input_stream(
+        config.config(),
+        move |data: &[f32], _: &_| {
+            mono.clear();
+            mono.extend(data.chunks_exact(channels).map(|f| f.iter().sum::<f32>() / channels as f32));
+            resampler.push(&mono, &mut pending);
+            let full = pending.len() / FRAME * FRAME;
+            for frame in pending[..full].chunks_exact_mut(FRAME) {
+                capture.frame(frame);
+            }
+            pending.drain(..full);
+        },
+        move |error| {
+            if breaks_stream(&error) {
+                tracing::warn!(%error, "Microphone error");
+                failed.input_failed.store(true, Relaxed);
+            }
+        },
+        Some(Duration::from_secs(5)),
+    )?;
+    stream.play()?;
+    Ok(stream)
+}
+
+fn open_output(shared: &Arc<Shared>, name: Option<&str>) -> Result<Stream> {
+    let host = cpal::default_host();
+    let devices = host.output_devices()?.collect();
+    let device = pick(devices, name, host.default_output_device())
+        .ok_or_else(|| anyhow!(tr!("device not found")))?;
+    let config = device.default_output_config()?;
+    if config.sample_format() != SampleFormat::F32 {
+        return Err(anyhow!(trf!("unsupported format {format}", format = config.sample_format())));
+    }
+    let channels = config.channels() as usize;
+    let rate = config.sample_rate();
+    let mut res = [Resampler::new(RATE, rate), Resampler::new(RATE, rate)];
+    let mut ready = [VecDeque::<f32>::new(), VecDeque::new()];
+    let s = shared.clone();
+    let failed = shared.clone();
+    let stream = device.build_output_stream(
+        config.config(),
+        move |data: &mut [f32], _: &_| {
+            data.fill(0.0);
+            let frames = data.len() / channels;
+            let mut mix = [0.0f32; FRAME]; // 10 ms stereo
+            while ready[0].len() < frames {
+                mix.fill(0.0);
+                s.handler.lock().unwrap().fill_buffer(&mut mix);
+                let (volume, effects_volume) = {
+                    let c = s.config.lock().unwrap();
+                    (if s.deaf.load(Relaxed) { 0.0 } else { c.volume }, c.sounds_volume)
+                };
+                mix.iter_mut().for_each(|x| *x *= volume);
+                mix_effects(&mut s.effects.lock().unwrap(), &mut mix, effects_volume);
+                for (side, (r, out)) in res.iter_mut().zip(ready.iter_mut()).enumerate() {
+                    let one: Vec<f32> = mix.iter().skip(side).step_by(2).copied().collect();
+                    let mut tmp = Vec::new();
+                    r.push(&one, &mut tmp);
+                    out.extend(tmp);
+                }
+            }
+            for frame in data.chunks_exact_mut(channels) {
+                let l = ready[0].pop_front().unwrap_or(0.0);
+                let r = ready[1].pop_front().unwrap_or(0.0);
+                if channels == 1 {
+                    frame[0] = ((l + r) / 2.0).clamp(-1.0, 1.0);
+                } else {
+                    frame[0] = l.clamp(-1.0, 1.0);
+                    frame[1] = r.clamp(-1.0, 1.0);
+                }
+            }
+        },
+        move |error| {
+            if breaks_stream(&error) {
+                tracing::warn!(%error, "Audio output error");
+                failed.output_failed.store(true, Relaxed);
+            }
+        },
+        Some(Duration::from_secs(5)),
+    )?;
+    stream.play()?;
+    Ok(stream)
+}
+
+/// Adds event sounds to the stereo buffer and removes finished ones.
+fn mix_effects(effects: &mut Vec<(Vec<f32>, usize)>, mix: &mut [f32], volume: f32) {
+    for (samples, pos) in effects.iter_mut() {
+        for (frame, s) in mix.chunks_exact_mut(2).zip(&samples[*pos..]) {
+            frame[0] += s * volume;
+            frame[1] += s * volume;
+        }
+        *pos = (*pos + mix.len() / 2).min(samples.len());
+    }
+    effects.retain(|(s, pos)| *pos < s.len());
+}
+
+/// Linear interpolation that keeps its state between blocks.
+struct Resampler {
+    step: f64,
+    pos: f64,
+    last: f32,
+}
+
+impl Resampler {
+    fn new(from: u32, to: u32) -> Self {
+        Self { step: from as f64 / to as f64, pos: 1.0, last: 0.0 }
+    }
+
+    fn push(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        if input.is_empty() {
+            return;
+        }
+        if self.step == 1.0 {
+            out.extend_from_slice(input);
+            return;
+        }
+        // Index 0 is the last sample of the previous block.
+        let at = |i: usize| if i == 0 { self.last } else { input[i - 1] };
+        while self.pos < input.len() as f64 {
+            let i = self.pos as usize;
+            let t = (self.pos - i as f64) as f32;
+            out.push(at(i) * (1.0 - t) + at(i + 1) * t);
+            self.pos += self.step;
+        }
+        self.pos -= input.len() as f64;
+        self.last = input[input.len() - 1];
+    }
+}
+
+/// Decides whether a given frame should be sent.
+#[derive(Default)]
+struct Gate {
+    hold: u32,
+}
+
+impl Gate {
+    fn open(&mut self, mode: VoiceMode, level_db: f32, threshold_db: f32, ptt: bool) -> bool {
+        match mode {
+            VoiceMode::Always => true,
+            VoiceMode::PushToTalk => ptt,
+            VoiceMode::Activation => {
+                if level_db >= threshold_db {
+                    self.hold = HANGOVER;
+                    true
+                } else {
+                    self.hold = self.hold.saturating_sub(1);
+                    self.hold > 0
+                }
+            }
+        }
+    }
+}
+
+struct Capture {
+    shared: Arc<Shared>,
+    encoder: Encoder,
+    gate: Gate,
+    sending: bool,
+}
+
+impl Capture {
+    fn new(shared: Arc<Shared>) -> Result<Self> {
+        let mut encoder = Encoder::new(
+            audiopus::SampleRate::Hz48000,
+            audiopus::Channels::Mono,
+            audiopus::Application::Voip,
+        )?;
+        encoder.enable_inband_fec()?;
+        encoder.set_packet_loss_perc(5)?;
+        Ok(Self { shared, encoder, gate: Gate::default(), sending: false })
+    }
+
+    fn frame(&mut self, pcm: &mut [f32]) {
+        let (mode, threshold, gain) = {
+            let c = self.shared.config.lock().unwrap();
+            (c.mode, c.threshold_db, c.mic_gain)
+        };
+        for s in pcm.iter_mut() {
+            *s = (*s * gain).clamp(-1.0, 1.0);
+        }
+        let level = rms_db(pcm);
+        self.shared.level_db.store(level.to_bits(), Relaxed);
+
+        let open = self.gate.open(mode, level, threshold, self.shared.ptt_down.load(Relaxed))
+            && !self.shared.muted.load(Relaxed)
+            && !self.shared.deaf.load(Relaxed);
+        if open {
+            let mut buf = [0u8; 1275];
+            match self.encoder.encode_float(pcm, &mut buf[..]) {
+                Ok(len) => self.send(&buf[..len]),
+                Err(error) => tracing::warn!(%error, "Opus encoder error"),
+            }
+        } else if self.sending {
+            // An empty packet marks the end of speech.
+            self.send(&[]);
+        }
+        self.sending = open;
+        let connected = self.shared.sink.lock().unwrap().is_some();
+        self.shared.transmitting.store(open && connected, Relaxed);
+    }
+
+    fn send(&self, data: &[u8]) {
+        if let Some(sink) = &*self.shared.sink.lock().unwrap() {
+            let packet =
+                OutAudio::new(&AudioData::C2S { id: 0, codec: CodecType::OpusVoice, data });
+            let _ = sink.try_send(packet);
+        }
+    }
+}
+
+fn rms_db(pcm: &[f32]) -> f32 {
+    let mean = pcm.iter().map(|s| s * s).sum::<f32>() / pcm.len().max(1) as f32;
+    (10.0 * mean.max(1e-10).log10()).max(-100.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resampler_keeps_length_and_pitch_across_blocks() {
+        for (from, to) in [(44_100u32, 48_000u32), (48_000, 44_100), (16_000, 48_000), (96_000, 48_000)] {
+            let mut r = Resampler::new(from, to);
+            let mut out = Vec::new();
+            let sine: Vec<f32> = (0..from)
+                .map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / from as f32).sin())
+                .collect();
+            for block in sine.chunks(441) {
+                r.push(block, &mut out);
+            }
+            assert!((out.len() as i64 - to as i64).abs() <= 2, "{from}->{to}: {}", out.len());
+            let crossings = out.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+            assert!((438..=441).contains(&crossings), "{from}->{to}: {crossings} Hz");
+            // no clicks at block boundaries
+            let max = 440.0 * std::f32::consts::TAU / to as f32 * 1.1;
+            assert!(out.windows(2).all(|w| (w[1] - w[0]).abs() < max));
+        }
+    }
+
+    #[test]
+    fn effects_play_to_the_end_and_disappear() {
+        let mut fx = vec![(vec![0.5; 1000], 0)];
+        let mut mix = [0.0f32; FRAME];
+        mix_effects(&mut fx, &mut mix, 0.5);
+        assert!(mix.iter().all(|s| *s == 0.25));
+        mix_effects(&mut fx, &mut mix, 0.5);
+        assert_eq!(fx.len(), 1);
+        mix_effects(&mut fx, &mut mix, 0.5);
+        assert!(fx.is_empty());
+    }
+
+    #[test]
+    fn gate_modes() {
+        let mut g = Gate::default();
+        assert!(!g.open(VoiceMode::Activation, -60.0, -40.0, false));
+        assert!(g.open(VoiceMode::Activation, -30.0, -40.0, false));
+        let tail = (0..50).take_while(|_| g.open(VoiceMode::Activation, -60.0, -40.0, false)).count();
+        assert_eq!(tail as u32, HANGOVER - 1);
+        assert!(!g.open(VoiceMode::PushToTalk, 0.0, -40.0, false));
+        assert!(g.open(VoiceMode::PushToTalk, -90.0, -40.0, true));
+    }
+
+    #[test]
+    fn capture_sends_voice_then_single_end_marker_and_respects_mute() {
+        let shared = Arc::new(Shared::default());
+        let (tx, mut rx) = mpsc::channel(100);
+        *shared.sink.lock().unwrap() = Some(tx);
+        shared.config.lock().unwrap().mode = VoiceMode::Always;
+        let mut c = Capture::new(shared.clone()).unwrap();
+        let mut tone: Vec<f32> = (0..FRAME).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        for _ in 0..3 {
+            c.frame(&mut tone);
+        }
+        shared.muted.store(true, Relaxed);
+        for _ in 0..3 {
+            c.frame(&mut tone);
+        }
+        let mut sizes = Vec::new();
+        while let Ok(p) = rx.try_recv() {
+            sizes.push(p.content().len());
+        }
+        assert_eq!(sizes.len(), 4, "3 voice frames + end marker: {sizes:?}");
+        assert!(sizes[3] < sizes[2]);
+        assert!(!shared.transmitting.load(Relaxed));
+    }
+
+    #[test]
+    fn glitches_do_not_close_the_stream() {
+        use cpal::ErrorKind::*;
+        for kind in [Xrun, DeviceChanged, RealtimeDenied] {
+            assert!(!breaks_stream(&kind.into()), "{kind:?}");
+        }
+        for kind in [DeviceNotAvailable, StreamInvalidated, BackendError] {
+            assert!(breaks_stream(&kind.into()), "{kind:?}");
+        }
+    }
+
+    /// On real devices: `cargo test real_ -- --ignored --test-threads=1`.
+    fn real(before: bool, during: bool, device: Option<String>) {
+        let mut s = Settings::default();
+        s.mode = VoiceMode::Always;
+        s.output_device = device;
+        let audio = Audio::start(s.clone(), |e| println!("ERROR {e}"));
+        let settings = |s: &Settings| {
+            audio.test(true);
+            device_names();
+            std::thread::sleep(Duration::from_millis(700));
+            audio.test(false);
+            audio.configure(s.clone());
+        };
+        if before {
+            settings(&s);
+        }
+        let (tx, mut rx) = mpsc::channel(5000);
+        audio.connect(tx);
+        std::thread::sleep(Duration::from_millis(1200));
+        if during {
+            settings(&s);
+        }
+        while rx.try_recv().is_ok() {}
+        let (mut ok, mut sent) = (0, 0);
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(150));
+            ok += audio.shared.output_ok.load(Relaxed) as u32;
+            while rx.try_recv().is_ok() {
+                sent += 1;
+            }
+        }
+        // Sounds leave the queue only when the speakers really consume them.
+        s.sounds_volume = 0.0;
+        audio.configure(s);
+        audio.effect(Sound::Muted);
+        audio.drain();
+        let left = audio.shared.effects.lock().unwrap().len();
+        println!("speakers open {ok}/20, voice packets {sent} of about 150, sounds left {left}");
+        assert!(ok == 20 && sent > 130 && left == 0);
+    }
+
+    #[test]
+    #[ignore = "needs speakers and a microphone"]
+    fn real_plain() {
+        real(false, false, None);
+    }
+
+    #[test]
+    #[ignore = "needs speakers and a microphone"]
+    fn real_settings_before() {
+        real(true, false, None);
+    }
+
+    #[test]
+    #[ignore = "needs speakers and a microphone"]
+    fn real_settings_during() {
+        real(false, true, None);
+    }
+
+    #[test]
+    #[ignore = "needs speakers and a microphone"]
+    fn real_named_device() {
+        let name = device_names().1.into_iter().next();
+        real(true, true, name);
+    }
+}

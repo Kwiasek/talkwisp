@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.kwiasek.talkwisp</id>
+  <name>Talkwisp</name>
+  <summary>Light voice chat client for TeamSpeak 3 servers</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <developer id="io.github.kwiasek"><name>Kwiasek</name></developer>
+  <description>
+    <p>Talkwisp connects to TeamSpeak 3 servers. It has voice and text chat, channel and server administration, global hotkeys, themes and several languages.</p>
+    <p>It is an independent project and is not affiliated with TeamSpeak Systems GmbH.</p>
+  </description>
+  <launchable type="desktop-id">talkwisp.desktop</launchable>
+  <url type="homepage">https://github.com/Kwiasek/talkwisp</url>
+  <url type="bugtracker">https://github.com/Kwiasek/talkwisp/issues</url>
+  <content_rating type="oars-1.1"><content_attribute id="social-chat">intense</content_attribute><content_attribute id="social-audio">intense</content_attribute></content_rating>
+</component>

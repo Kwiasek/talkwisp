@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Talkwisp
+GenericName=Voice chat
+GenericName[pl]=Czat głosowy
+GenericName[de]=Sprachchat
+GenericName[fr]=Discussion vocale
+GenericName[es]=Chat de voz
+GenericName[uk]=Голосовий чат
+Comment=Voice chat client for TeamSpeak 3 servers
+Comment[pl]=Klient głosowy do serwerów TeamSpeak 3
+Exec=talkwisp
+Icon=talkwisp
+Terminal=false
+Categories=Network;Chat;AudioVideo;Audio;
+Keywords=voice;teamspeak;chat;
+StartupWMClass=talkwisp

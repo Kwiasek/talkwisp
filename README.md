@@ -1,0 +1,73 @@
+<div align="center">
+
+<img src="packaging/linux/talkwisp.svg" width="96" alt="">
+
+# Talkwisp
+
+A light voice chat client for TeamSpeak 3 servers, written in Rust.
+
+[Download](https://github.com/Kwiasek/talkwisp/releases/latest) · [Report a problem](https://github.com/Kwiasek/talkwisp/issues) · [Contribute](CONTRIBUTING.md)
+
+![Main window](docs/main.png)
+
+</div>
+
+Talkwisp draws its own interface with [GPUI](https://gpui.rs), so there is no web browser inside.
+It is an independent project, not affiliated with or endorsed by TeamSpeak Systems GmbH.
+
+## Features
+
+- **Voice** with voice activation, push to talk and a separate volume for every person
+- **Chat** in the channel, on the server and in private, with clickable links
+- **Hotkeys** for talking and muting that also work in games
+- **Profiles and channels**: avatars, descriptions, group icons, and icons showing which channels you can join
+- **Administration**: moving, kicking, banning and unbanning, groups, channels, permissions, server settings
+- **Themes**: following the system, light, dark, green, blue, violet, two classic ones and your own colors
+- **Saved passwords** of servers and channels, encrypted with a key kept by your system
+- **Languages**: English, Polski, Deutsch, Français, Español, Українська
+
+<div align="center">
+
+![Settings](docs/settings.png)
+
+</div>
+
+## Installing
+
+Get a file from the [latest release](https://github.com/Kwiasek/talkwisp/releases/latest):
+
+| System | File |
+|---|---|
+| Windows 10 and 11 | `Talkwisp-…-setup.exe`, or `…-windows-portable.zip` without installing |
+| Debian, Ubuntu, Mint | `talkwisp_…_amd64.deb`, then `sudo apt install ./talkwisp_…_amd64.deb` |
+| Fedora, openSUSE | `talkwisp-….x86_64.rpm`, then `sudo dnf install ./talkwisp-….x86_64.rpm` |
+| Other Linux systems | `talkwisp-…-linux-x86_64.tar.gz` |
+
+The installer is not signed, so Windows SmartScreen may warn about it. You can compare the file with
+`SHA256SUMS.txt` from the release. At the bottom of the settings you can check for updates; a copy
+installed on Windows can update itself.
+
+To build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Good to know
+
+- There is no echo cancellation, so use headphones.
+- File transfer in channels and whispering are not supported yet.
+- Talkwisp has its own identity, so a server sees you as a new person. To get your rank, ask an
+  administrator for the group or use a privilege key.
+- Servers tie your permissions to the file `identity.json`. Keep a copy and never send it to anyone.
+  It is in `%APPDATA%\Talkwisp` on Windows and in `~/.config/talkwisp` on Linux.
+- On Linux the program needs Vulkan. Hotkeys outside the window work on X11; Wayland does not let programs
+  watch the keyboard, so there they work only while an X11 program has the focus. Passwords are saved only
+  if the desktop has a keyring, and GNOME needs an extension to show tray icons.
+
+## Privacy
+
+Talkwisp connects only to the servers you choose and, when you check for updates, to GitHub.
+It has no telemetry.
+
+## License
+
+Your choice of [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE). The protocol is handled by
+[tsclientlib](https://github.com/ReSpeak/tsclientlib), under the same licenses. TeamSpeak is a trademark of
+TeamSpeak Systems GmbH, used here only to say which servers the program works with.

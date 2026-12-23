@@ -1,0 +1,34 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y $(cat packaging/linux/build-packages.txt) xvfb x11-utils imagemagick mesa-vulkan-drivers dbus-x11
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+      - run: cargo build --locked --features demo
+      # The interface with sample data has to open and stay open.
+      - name: Open the window
+        run: xvfb-run -a -s "-screen 0 1280x860x24" dbus-run-session bash packaging/linux/smoke.sh target/debug/talkwisp
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-window
+          path: smoke
+          if-no-files-found: ignore

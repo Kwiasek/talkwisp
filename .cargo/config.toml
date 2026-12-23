@@ -1,0 +1,7 @@
+[env]
+# The libopus bundled with audiopus_sys asks for a very old CMake version.
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"
+
+[target.x86_64-pc-windows-msvc]
+# The program then needs no Visual C++ runtime installed.
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,29 @@
+name: Bug report
+description: Something does not work
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Do not attach identity.json, settings.json, passwords or privilege keys.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can it be repeated?
+  - type: input
+    id: version
+    attributes:
+      label: Talkwisp version
+      description: At the bottom of the settings
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Windows 11, Ubuntu 24.04 with GNOME on Wayland…
+    validations:
+      required: true

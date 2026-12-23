@@ -1,0 +1,1820 @@
+//! The interface, in GPUI.
+
+mod look;
+mod menu;
+mod panels;
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::channel::mpsc::UnboundedReceiver;
+use futures::StreamExt;
+use gpui::prelude::*;
+use gpui::{
+    div, hsla, linear_color_stop, linear_gradient, px, relative, rgb, rgba, svg, AnyElement, App,
+    BoxShadow, ClipboardItem, Context, Decorations, Div, Entity, FontWeight, HighlightStyle, Hsla,
+    InteractiveText, KeyDownEvent, MouseButton, RenderImage, Rgba, ScrollHandle, SharedString, Stateful,
+    StyledText, Subscription, Task, UnderlineStyle, Window, WindowControlArea,
+};
+use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
+use gpui_component::slider::{Slider, SliderEvent, SliderState};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::color_picker::ColorPickerState;
+
+use tsclientlib::ChannelType;
+
+use crate::admin::Admin;
+use crate::audio::device_names;
+use crate::bans::BanView;
+use crate::core::Core;
+use crate::hotkeys::Action;
+use crate::model::{ChannelView, ClientView, Entry, Snapshot};
+use crate::notices::Room;
+use crate::perms::PermView;
+use crate::pictures::Pic;
+use crate::richtext::{self, Rich};
+use crate::session::{ChatTarget, Cmd, RoomId, State, Ui};
+use crate::settings::{Settings, VoiceMode};
+use crate::update::{Update, VERSION};
+use look::{p, r};
+#[cfg(windows)]
+pub use look::make_icon;
+#[cfg(not(windows))]
+pub use look::draw_icon;
+pub use look::Look;
+
+const HISTORY: usize = 500;
+const FONT: &str = if cfg!(windows) { "Segoe UI" } else { ".SystemUIFont" };
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
+fn line() -> Rgba {
+    p().line
+}
+fn hover() -> Rgba {
+    p().hover
+}
+
+struct Line {
+    time: String,
+    /// `None` is a server notice.
+    from: Option<(String, bool)>,
+    body: Rich,
+    poke: bool,
+}
+
+struct ChatRoom {
+    id: RoomId,
+    name: String,
+    lines: VecDeque<Line>,
+    unread: bool,
+}
+
+/// The expanded part of a profile.
+#[derive(Clone, Copy, PartialEq)]
+enum Sub {
+    None,
+    Groups,
+    Move,
+}
+
+enum Modal {
+    None,
+    Settings,
+    Password { id: u64, name: String, wrong: bool },
+    Profile(u16),
+    Channel(u64),
+    /// Without `id` this is a new channel inside `parent`.
+    EditChannel { id: Option<u64>, parent: u64, described: bool },
+    Perms(u64),
+    Bans,
+    Server,
+    Act { id: u16, name: String, act: panels::Act },
+    Confirm { text: String, button: &'static str, admin: Admin },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Picker {
+    Input,
+    Output,
+}
+
+pub struct Talkwisp {
+    core: Arc<Core>,
+    state: State,
+    info: String,
+    snap: Option<Arc<Snapshot>>,
+    pictures: HashMap<Pic, Arc<RenderImage>>,
+    perms: Option<(u64, Vec<PermView>)>,
+    bans: Option<Vec<BanView>>,
+    /// The ban waiting for a second click.
+    unban: Option<u32>,
+    sub: Sub,
+    kind: ChannelType,
+    drop_password: bool,
+    ban_time: Option<i64>,
+    talking: HashSet<u16>,
+    rooms: Vec<ChatRoom>,
+    room: RoomId,
+    log_scroll: ScrollHandle,
+    toasts: Vec<(usize, String)>,
+    next_toast: usize,
+    modal: Modal,
+    menu: Option<(menu::Target, gpui::Point<gpui::Pixels>)>,
+    picker: Option<Picker>,
+    devices: (Vec<String>, Vec<String>),
+    capturing: Option<Action>,
+    more: bool,
+    user_volumes: HashMap<u16, f32>,
+    address: Entity<InputState>,
+    nickname: Entity<InputState>,
+    password: Entity<InputState>,
+    channel: Entity<InputState>,
+    message: Entity<InputState>,
+    channel_password: Entity<InputState>,
+    // Form fields shared by all dialogs.
+    f_name: Entity<InputState>,
+    f_topic: Entity<InputState>,
+    f_password: Entity<InputState>,
+    f_max: Entity<InputState>,
+    f_value: Entity<InputState>,
+    f_key: Entity<InputState>,
+    f_text: Entity<TextareaState>,
+    volume: Entity<SliderState>,
+    threshold: Entity<SliderState>,
+    gain: Entity<SliderState>,
+    sounds_volume: Entity<SliderState>,
+    user_volume: Entity<SliderState>,
+    meter: Option<Task<()>>,
+    accent: Entity<ColorPickerState>,
+    background: Entity<ColorPickerState>,
+    window_icon: look::WindowIcon,
+    /// The icon and saving wait until the color slider stops.
+    settle: Option<Task<()>>,
+    update: Update,
+    _subs: Vec<Subscription>,
+}
+
+type Cx<'a> = Context<'a, Talkwisp>;
+
+fn icon(name: &'static str, color: impl Into<Hsla>, size: f32) -> impl IntoElement {
+    svg().path(name).size(px(size)).flex_none().text_color(color.into())
+}
+
+fn panel() -> Div {
+    div().bg(p().glass).border_1().border_color(line()).rounded(r(22.))
+}
+
+/// A soft patch of color in the background: the blurred shadow of a small element.
+fn glow(color: u32, alpha: f32) -> Div {
+    let color: Hsla = rgb(color).into();
+    div().absolute().size(px(10.)).rounded_full().shadow(vec![BoxShadow {
+        color: color.opacity(alpha),
+        offset: gpui::point(px(0.), px(0.)),
+        blur_radius: px(260.),
+        spread_radius: px(190.),
+        inset: false,
+    }])
+}
+
+fn initials(name: &str) -> String {
+    let s: String = name.chars().filter(|c| c.is_alphanumeric()).take(2).collect();
+    if s.is_empty() { "?".into() } else { s.to_uppercase() }
+}
+
+fn avatar(name: &str, size: f32, talking: bool) -> Div {
+    let hue = name.chars().fold(0u32, |h, c| (h.wrapping_mul(31).wrapping_add(c as u32)) % 360);
+    avatar_frame(size, talking)
+        .bg(hsla(hue as f32 / 360., 0.55, 0.72, 1.))
+        .text_color(rgb(0x0a1816))
+        .text_size(px(size * 0.34))
+        .font_weight(FontWeight::BOLD)
+        .child(initials(name))
+}
+
+fn avatar_frame(size: f32, talking: bool) -> Div {
+    div()
+        .size(px(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(r(size * 0.36))
+        .border_2()
+        .border_color(if talking { rgb(p().accent).into() } else { hsla(0., 0., 0., 0.) })
+        .when(talking, |d| {
+            d.shadow(vec![BoxShadow {
+                color: Hsla::from(rgb(p().accent)).opacity(0.5),
+                offset: gpui::point(px(0.), px(0.)),
+                blur_radius: px(18.),
+                spread_radius: px(1.),
+                inset: false,
+            }])
+        })
+}
+
+fn primary(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px_5()
+        .py(px(10.))
+        .rounded(r(12.))
+        .bg(rgb(p().accent))
+        .text_color(rgb(p().on_accent))
+        .font_weight(FontWeight::SEMIBOLD)
+        .flex()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(p().accent_over)))
+        .child(label.into())
+}
+
+fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px_3()
+        .py(px(6.))
+        .rounded(r(10.))
+        .cursor_pointer()
+        .text_color(rgb(if on { p().link } else { p().muted }))
+        .when(on, |d| d.bg(p().soft()))
+        .hover(|s| s.bg(hover()))
+        .child(label.into())
+}
+
+fn field(label: &'static str, input: impl IntoElement) -> Div {
+    div().flex().flex_col().gap(px(6.)).text_color(rgb(p().muted)).child(label).child(input)
+}
+
+fn flags(c: &ClientView) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .gap_1()
+        .when(c.away.is_some(), |d| d.child(icon("moon", rgb(p().warn), 15.)))
+        .when(c.deaf, |d| d.child(icon("ear", rgb(p().danger), 15.)))
+        .when(c.mic_muted && !c.deaf, |d| d.child(icon("mic", rgb(p().danger), 15.)))
+}
+
+/// Icon, color and description of a channel's availability.
+fn entry_look(e: Entry) -> (&'static str, u32, &'static str) {
+    match e {
+        Entry::Open => ("door", p().link, tr!("You can join")),
+        Entry::Password => ("lock", p().warn, tr!("Password required")),
+        Entry::Full => ("full", p().danger, tr!("The channel is full")),
+        Entry::Denied => ("ban", p().danger, tr!("No permission to join")),
+    }
+}
+
+fn open_link(url: &str, cx: &App) {
+    if cfg!(feature = "demo") {
+        println!("LINK {url}");
+    } else {
+        cx.open_url(url);
+    }
+}
+
+/// Text with clickable links.
+fn rich_text(id: impl Into<gpui::ElementId>, body: &Rich) -> InteractiveText {
+    let link = HighlightStyle {
+        color: Some(rgb(p().link).into()),
+        underline: Some(UnderlineStyle { thickness: px(1.), color: Some(rgb(p().link).into()), wavy: false }),
+        ..Default::default()
+    };
+    let text = StyledText::new(body.text.clone())
+        .with_highlights(body.links.iter().map(|(r, _)| (r.clone(), link)));
+    let (ranges, urls): (Vec<_>, Vec<_>) = body.links.iter().cloned().unzip();
+    InteractiveText::new(id, text).on_click(ranges, move |n, _, cx| open_link(&urls[n], cx))
+}
+
+fn now() -> String {
+    let t = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    format!("{:02}:{:02}", t.hour(), t.minute())
+}
+
+impl Talkwisp {
+    pub fn new(
+        core: Arc<Core>,
+        mut rx: UnboundedReceiver<Ui>,
+        window: &mut Window,
+        cx: &mut Cx,
+    ) -> Self {
+        let s = core.settings();
+        let input = |cx: &mut Cx, window: &mut Window, hint: &'static str, secret: bool| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(hint).masked(secret))
+        };
+        let slider = |cx: &mut Cx, min: f32, max: f32, step: f32, value: f32| {
+            cx.new(|_| SliderState::new().min(min).max(max).step(step).default_value(value))
+        };
+        let address = input(cx, window, tr!("ts.example.com or 10.0.0.5:9987"), false);
+        let nickname = input(cx, window, tr!("3 to 30 characters"), false);
+        nickname.update(cx, |i, cx| i.set_value(s.nickname.clone(), window, cx));
+        let password = input(cx, window, "", true);
+        let channel = input(cx, window, tr!("e.g. Lobby/Games"), false);
+        let message = input(cx, window, tr!("Message to the channel"), false);
+        let channel_password = input(cx, window, tr!("Password"), true);
+        let f_name = input(cx, window, "", false);
+        let f_topic = input(cx, window, "", false);
+        let f_password = input(cx, window, "", true);
+        let f_max = input(cx, window, "", false);
+        let f_value = input(cx, window, "", false);
+        let f_key = input(cx, window, tr!("Paste the key from an administrator"), false);
+        let f_text = cx.new(|cx| TextareaState::new(window, cx));
+        let volume = slider(cx, 0., 2., 0.02, s.volume);
+        let threshold = slider(cx, -80., 0., 1., s.threshold_db);
+        let gain = slider(cx, 0., 4., 0.05, s.mic_gain);
+        let sounds_volume = slider(cx, 0., 1., 0.02, s.sounds_volume);
+        let user_volume = slider(cx, 0., 2., 0.05, 1.);
+
+        look::apply(&s, window, cx);
+        let picker = |cx: &mut Cx, window: &mut Window, color: u32| {
+            cx.new(|cx| {
+                let mut state = ColorPickerState::new(window, cx);
+                state.set_value(rgb(color), window, cx);
+                state
+            })
+        };
+        let accent = picker(cx, window, s.accent);
+        let background = picker(cx, window, s.background);
+
+        let mut subs = Vec::new();
+        let colors: [(&Entity<ColorPickerState>, fn(&mut Settings) -> &mut u32); 2] =
+            [(&accent, |s| &mut s.accent), (&background, |s| &mut s.background)];
+        for (picker, slot) in colors {
+            subs.push(cx.observe_in(picker, window, move |this, picker, window, cx| {
+                let Some(color) = picker.read(cx).displayed_color().map(look::hex) else { return };
+                let mut s = this.core.settings();
+                if *slot(&mut s) != color {
+                    this.core.update_settings(false, |s| *slot(s) = color);
+                    this.apply_look(window, cx);
+                }
+            }));
+        }
+        subs.push(cx.observe_window_appearance(window, |this, window, cx| this.apply_look(window, cx)));
+        for i in [&address, &nickname, &password, &channel] {
+            subs.push(cx.subscribe_in(i, window, |this, _, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::PressEnter { .. }) {
+                    this.connect(cx);
+                }
+            }));
+        }
+        subs.push(cx.subscribe_in(&message, window, |this, _, e: &InputEvent, window, cx| {
+            if matches!(e, InputEvent::PressEnter { .. }) {
+                this.send_message(window, cx);
+            }
+        }));
+        subs.push(cx.subscribe_in(&channel_password, window, |this, _, e: &InputEvent, w, cx| {
+            if matches!(e, InputEvent::PressEnter { .. }) {
+                this.join_with_password(w, cx);
+            }
+        }));
+        subs.push(cx.subscribe_in(&f_name, window, |this, _, e: &InputEvent, _, cx| {
+            if matches!(e, InputEvent::PressEnter { .. }) {
+                this.submit_act(cx);
+            }
+        }));
+        let setters: [(&Entity<SliderState>, fn(&mut Settings, f32)); 4] = [
+            (&volume, |s, v| s.volume = v),
+            (&threshold, |s, v| s.threshold_db = v),
+            (&gain, |s, v| s.mic_gain = v),
+            (&sounds_volume, |s, v| s.sounds_volume = v),
+        ];
+        for (slider, set) in setters {
+            subs.push(cx.subscribe(slider, move |this, _, e: &SliderEvent, cx| {
+                let (v, save) = match e {
+                    SliderEvent::Change(v) => (v.end(), false),
+                    SliderEvent::Release(v) => (v.end(), true),
+                };
+                this.core.update_settings(save, |s| set(s, v));
+                cx.notify();
+            }));
+        }
+        subs.push(cx.subscribe(&user_volume, |this, _, e: &SliderEvent, cx| {
+            if let (SliderEvent::Change(v), Modal::Profile(id)) = (e, &this.modal) {
+                this.core.set_user_volume(*id, v.end());
+                this.user_volumes.insert(*id, v.end());
+                cx.notify();
+            }
+        }));
+
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = rx.next().await {
+                if this.update_in(cx, |this, window, cx| this.on_event(event, window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let mut this = Self {
+            core,
+            state: State::Offline,
+            info: String::new(),
+            snap: None,
+            pictures: HashMap::new(),
+            perms: None,
+            bans: None,
+            unban: None,
+            sub: Sub::None,
+            kind: ChannelType::Temporary,
+            drop_password: false,
+            ban_time: None,
+            talking: HashSet::new(),
+            rooms: Vec::new(),
+            room: RoomId::Channel,
+            log_scroll: ScrollHandle::new(),
+            toasts: Vec::new(),
+            next_toast: 0,
+            modal: Modal::None,
+            menu: None,
+            picker: None,
+            devices: Default::default(),
+            capturing: None,
+            more: false,
+            user_volumes: HashMap::new(),
+            address,
+            nickname,
+            password,
+            channel,
+            message,
+            channel_password,
+            f_name,
+            f_topic,
+            f_password,
+            f_max,
+            f_value,
+            f_key,
+            f_text,
+            volume,
+            threshold,
+            gain,
+            sounds_volume,
+            user_volume,
+            meter: None,
+            accent,
+            background,
+            window_icon: Default::default(),
+            settle: None,
+            update: Update::Unknown,
+            _subs: subs,
+        };
+        this.reset_rooms();
+        crate::tray::start(&this.core, look::handle(window));
+        this.window_icon.update(window, this.core.dir());
+        #[cfg(feature = "demo")]
+        {
+            for e in crate::demo::events() {
+                this.on_event(e, window, cx);
+            }
+            if let Ok(view) = std::env::var("TALKWISP_DEMO_VIEW") {
+                this.demo_view(&view, window, cx);
+            }
+        }
+        this
+    }
+
+    // --- events ---
+
+    fn on_event(&mut self, event: Ui, window: &mut Window, cx: &mut Cx) {
+        if matches!(event, Ui::Status(..) | Ui::Snapshot(_)) {
+            crate::tray::refresh();
+        }
+        match event {
+            Ui::Status(state, detail) => {
+                match state {
+                    State::Online => {
+                        if self.state != State::Reconnecting {
+                            self.reset_rooms();
+                            self.select_room(RoomId::Channel, window, cx);
+                        }
+                        self.user_volumes.clear();
+                        self.info.clear();
+                        self.core.remember_password();
+                        // The password should not stay in memory longer than needed.
+                        self.password.update(cx, |i, cx| i.set_value("", window, cx));
+                    }
+                    State::Connecting => {
+                        // Another server may have a different icon under the same number.
+                        for (_, p) in self.pictures.drain() {
+                            cx.drop_image(p, Some(window));
+                        }
+                        self.info = trf!("Connecting: {detail}", detail);
+                    }
+                    State::Offline => {
+                        self.menu = None;
+                        self.snap = None;
+                        self.talking.clear();
+                        self.info = detail;
+                        if !matches!(self.modal, Modal::Settings) {
+                            self.modal = Modal::None;
+                        }
+                    }
+                    State::Reconnecting => self.talking.clear(),
+                }
+                self.state = state;
+            }
+            Ui::Snapshot(s) => {
+                // When a description changes the server only says so; the text has to be fetched.
+                if let Modal::Channel(id) = self.modal {
+                    let new = s.channels.iter().find(|c| c.id == id);
+                    let had = self.channel(id).is_some_and(|c| c.description.is_some());
+                    if had && new.is_some_and(|c| c.description.is_none()) {
+                        self.core.send(Cmd::Description(id));
+                    }
+                }
+                self.snap = Some(Arc::new(s));
+                // The description may have arrived after editing was opened from the menu.
+                if let Modal::EditChannel { id: Some(id), described: false, .. } = self.modal {
+                    if let Some(text) = self.channel(id).and_then(|c| c.description.clone()) {
+                        self.f_text.update(cx, |i, cx| i.set_value(text, window, cx));
+                        if let Modal::EditChannel { described, .. } = &mut self.modal {
+                            *described = true;
+                        }
+                    }
+                }
+            }
+            Ui::Picture(pic, image) => {
+                let image = Arc::new(RenderImage::new(vec![image::Frame::new(image)]));
+                if let Some(old) = self.pictures.insert(pic, image) {
+                    cx.drop_image(old, Some(window));
+                }
+            }
+            Ui::PasswordAccepted(id, password) => self.core.set_channel_password(id, Some(&password)),
+            Ui::PasswordRejected(id) => {
+                // The saved password may have been changed on the server.
+                self.core.set_channel_password(id, None);
+                let name = self.channel(id).map(|c| c.name.clone()).unwrap_or_default();
+                self.ask_password(id, name, true, window, cx);
+            }
+            Ui::Bans(list) => self.bans = Some(list),
+            Ui::Perms(id, list) => self.perms = Some((id, list)),
+            Ui::Voice(v) => {
+                self.talking = v.talking.into_iter().collect();
+                if let (true, Some(s)) = (v.transmitting, &self.snap) {
+                    self.talking.insert(s.own);
+                }
+            }
+            Ui::Chat(m) if m.poke => {
+                let plain = richtext::parse(m.text.trim()).text.to_string();
+                if !window.is_window_active() {
+                    crate::tray::poke(m.room, &m.from, &plain);
+                } else if self.room != m.room {
+                    self.toast(trf!("{name} pokes you", name = m.from), cx);
+                }
+                let text = if plain.is_empty() { tr!("pokes you").into() } else { trf!("pokes you: {text}", text = m.text) };
+                self.push(m.room, m.room_name, Some((m.from, false)), &text, true);
+            }
+            Ui::Chat(m) => self.push(m.room, m.room_name, Some((m.from, m.own)), &m.text, false),
+            Ui::OpenRoom(id) => {
+                // After reconnecting this conversation may no longer exist.
+                if self.rooms.iter().any(|r| r.id == id) {
+                    self.close_modal(cx);
+                    self.select_room(id, window, cx);
+                }
+            }
+            Ui::Notice(Room::Server, t) => self.push(RoomId::Server, String::new(), None, &t, false),
+            Ui::Notice(Room::Channel, t) => self.push(RoomId::Channel, String::new(), None, &t, false),
+            Ui::Toast(t) => self.toast(t, cx),
+            Ui::Connect(address) => {
+                self.connect_to(address, window, cx);
+            }
+            Ui::MuteChanged => crate::tray::refresh(),
+            Ui::Update(u) => self.update = u,
+            Ui::Show => window.activate_window(),
+            Ui::Toggle => {
+                if window.is_window_active() {
+                    window.minimize_window();
+                } else {
+                    window.activate_window();
+                }
+            }
+            Ui::Quit => window.remove_window(),
+        }
+        cx.notify();
+    }
+
+    fn push(&mut self, id: RoomId, name: String, from: Option<(String, bool)>, text: &str, poke: bool) {
+        let current = self.room == id;
+        let unread = !current && from.is_some();
+        let line = Line { time: now(), from, body: richtext::parse(text.trim()), poke };
+        let room = self.open_room(id, name);
+        room.lines.push_back(line);
+        if room.lines.len() > HISTORY {
+            room.lines.pop_front();
+        }
+        room.unread |= unread;
+        if current {
+            self.log_scroll.scroll_to_bottom();
+        }
+    }
+
+    fn open_room(&mut self, id: RoomId, name: String) -> &mut ChatRoom {
+        let i = self.rooms.iter().position(|r| r.id == id).unwrap_or_else(|| {
+            self.rooms.push(ChatRoom { id, name, lines: VecDeque::new(), unread: false });
+            self.rooms.len() - 1
+        });
+        &mut self.rooms[i]
+    }
+
+    fn reset_rooms(&mut self) {
+        self.rooms.clear();
+        self.open_room(RoomId::Channel, tr!("Channel").into());
+        self.open_room(RoomId::Server, tr!("Server").into());
+        self.room = RoomId::Channel;
+    }
+
+    fn set_language(&mut self, code: &'static str, window: &mut Window, cx: &mut Cx) {
+        crate::i18n::set(code);
+        self.core.update_settings(true, |s| s.language = code.into());
+        // The fields and fixed tabs keep a copy of their text.
+        for (input, hint) in [
+            (&self.address, tr!("ts.example.com or 10.0.0.5:9987")),
+            (&self.nickname, tr!("3 to 30 characters")),
+            (&self.channel, tr!("e.g. Lobby/Games")),
+            (&self.channel_password, tr!("Password")),
+            (&self.f_key, tr!("Paste the key from an administrator")),
+        ] {
+            input.update(cx, |i, cx| i.set_placeholder(hint, window, cx));
+        }
+        for room in &mut self.rooms {
+            match room.id {
+                RoomId::Channel => room.name = tr!("Channel").into(),
+                RoomId::Server => room.name = tr!("Server").into(),
+                RoomId::Private(_) => {}
+            }
+        }
+        self.select_room(self.room, window, cx);
+        crate::tray::refresh();
+        cx.notify();
+    }
+
+    fn select_room(&mut self, id: RoomId, window: &mut Window, cx: &mut Cx) {
+        self.room = id;
+        let room = self.open_room(id, String::new());
+        room.unread = false;
+        let hint = match id {
+            RoomId::Channel => tr!("Message to the channel").to_string(),
+            RoomId::Server => tr!("Message to the whole server").to_string(),
+            RoomId::Private(_) => trf!("Message to {name}", name = room.name),
+        };
+        self.message.update(cx, |i, cx| i.set_placeholder(hint, window, cx));
+        self.log_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    fn toast(&mut self, text: String, cx: &mut Cx) {
+        let id = self.next_toast;
+        self.next_toast += 1;
+        self.toasts.push((id, text));
+        if self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(6)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.toasts.retain(|t| t.0 != id);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    // --- actions ---
+
+    /// Connects to a server from the list.
+    fn connect_to(&mut self, address: String, window: &mut Window, cx: &mut Cx) {
+        self.address.update(cx, |i, cx| i.set_value(address, window, cx));
+        // A password typed for another server must not end up here.
+        self.password.update(cx, |i, cx| i.set_value("", window, cx));
+        self.connect(cx);
+    }
+
+    fn connect(&mut self, cx: &mut Cx) {
+        if self.state != State::Offline {
+            return;
+        }
+        let read = |i: &Entity<InputState>, cx: &Cx| i.read(cx).value().to_string();
+        let result = self.core.connect(
+            read(&self.address, cx),
+            read(&self.nickname, cx),
+            read(&self.password, cx),
+            read(&self.channel, cx),
+        );
+        match result {
+            Ok(()) => {
+                self.state = State::Connecting;
+                self.info = tr!("Connecting…").into();
+            }
+            Err(e) => self.info = e,
+        }
+        cx.notify();
+    }
+
+    fn send_message(&mut self, window: &mut Window, cx: &mut Cx) {
+        let text = self.message.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        if self.state != State::Online {
+            return self.toast(tr!("Not connected, the message was not sent").into(), cx);
+        }
+        // Limit of the TS3 protocol.
+        if text.len() > 1024 {
+            return self.toast(tr!("The message is too long (limit: 1024 bytes)").into(), cx);
+        }
+        let target = match self.room {
+            RoomId::Channel => ChatTarget::Channel,
+            RoomId::Server => ChatTarget::Server,
+            RoomId::Private(id) => ChatTarget::Private { id },
+        };
+        self.core.send(Cmd::Chat { target, text });
+        self.message.update(cx, |i, cx| i.set_value("", window, cx));
+    }
+
+    fn client(&self, id: u16) -> Option<&ClientView> {
+        self.snap.as_ref().and_then(|s| s.clients.iter().find(|c| c.id == id))
+    }
+
+    fn channel(&self, id: u64) -> Option<&ChannelView> {
+        self.snap.as_ref().and_then(|s| s.channels.iter().find(|c| c.id == id))
+    }
+
+    fn me(&self) -> Option<&ClientView> {
+        self.snap.as_ref().and_then(|s| s.clients.iter().find(|c| c.id == s.own))
+    }
+
+    fn join(&mut self, id: u64, name: String, locked: bool, window: &mut Window, cx: &mut Cx) {
+        if self.me().is_some_and(|c| c.channel == id) {
+            return;
+        }
+        let saved = if locked { self.core.channel_password(id) } else { None };
+        if locked && saved.is_none() {
+            self.ask_password(id, name, false, window, cx);
+        } else {
+            self.core.send(Cmd::Move { channel: id, password: saved });
+        }
+    }
+
+    fn ask_password(&mut self, id: u64, name: String, wrong: bool, window: &mut Window, cx: &mut Cx) {
+        self.channel_password.update(cx, |i, cx| {
+            i.set_value("", window, cx);
+            i.focus(window, cx);
+        });
+        self.modal = Modal::Password { id, name, wrong };
+        cx.notify();
+    }
+
+    fn join_with_password(&mut self, window: &mut Window, cx: &mut Cx) {
+        if let Modal::Password { id, .. } = self.modal {
+            let password = self.channel_password.read(cx).value().to_string();
+            self.core.send(Cmd::Move { channel: id, password: Some(password) });
+            self.channel_password.update(cx, |i, cx| i.set_value("", window, cx));
+            self.close_modal(cx);
+        }
+    }
+
+    fn open_settings(&mut self, cx: &mut Cx) {
+        self.modal = Modal::Settings;
+        self.picker = None;
+        self.core.audio.test(true);
+        let names = cx.background_executor().spawn(async { device_names() });
+        self.meter = Some(cx.spawn(async move |this, cx| {
+            let devices = names.await;
+            let _ = this.update(cx, |this, _| this.devices = devices);
+            loop {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(80)).await;
+            }
+        }));
+        cx.notify();
+    }
+
+    fn close_modal(&mut self, cx: &mut Cx) {
+        if matches!(self.modal, Modal::Settings) {
+            self.core.audio.test(false);
+            self.core.hotkeys().cancel_capture();
+            self.capturing = None;
+            self.meter = None;
+            // Sliders save when released; this catches everything else.
+            self.core.update_settings(true, |_| {});
+        }
+        self.modal = Modal::None;
+        cx.notify();
+    }
+
+    fn capture(&mut self, action: Action, cx: &mut Cx) {
+        self.capturing = Some(action);
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.core.hotkeys().capture(move |key| {
+            let _ = tx.send(key);
+        });
+        cx.spawn(async move |this, cx| {
+            // An error means that assigning was replaced or cancelled.
+            let Ok(key) = rx.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.capturing = None;
+                if key.is_some() {
+                    this.core.update_settings(true, |s| s.hotkeys.set(action, key));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn on_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Cx) {
+        if self.capturing.is_some() || e.is_held {
+            return;
+        }
+        let k = &e.keystroke;
+        if k.key == "escape" && self.menu.take().is_some() {
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if k.key == "escape" && !matches!(self.modal, Modal::None) {
+            self.close_modal(cx);
+            cx.stop_propagation();
+            return;
+        }
+        // Hotkeys inside the window, until the user assigns their own.
+        if self.state == State::Online && k.modifiers.control && !k.modifiers.alt && !k.modifiers.shift {
+            let keys = self.core.settings().hotkeys;
+            let action = match k.key.as_str() {
+                "m" if keys.mute.is_none() => Action::Mute,
+                "d" if keys.deafen.is_none() => Action::Deafen,
+                _ => return,
+            };
+            self.core.act(action);
+            cx.stop_propagation();
+        }
+    }
+
+    // --- views ---
+
+    /// On Linux the desktop may draw its own title bar.
+    fn own_titlebar(window: &Window) -> bool {
+        cfg!(windows) || matches!(window.window_decorations(), Decorations::Client { .. })
+    }
+
+    fn titlebar(&self) -> impl IntoElement {
+        let bar = |h: f32| div().w(px(3.)).h(px(h)).rounded_full().bg(rgb(p().accent));
+        let button = |id: &'static str, name: &'static str, area, over: Rgba| {
+            div()
+                .id(id)
+                .w(px(46.))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |s| s.bg(over))
+                .window_control_area(area)
+                // Only Windows acts on the area by itself.
+                .when(cfg!(not(windows)), |d| {
+                    d.on_click(move |_, window, _| match area {
+                        WindowControlArea::Min => window.minimize_window(),
+                        WindowControlArea::Max => window.zoom_window(),
+                        _ => window.remove_window(),
+                    })
+                })
+                .child(icon(name, rgb(p().muted), 16.))
+        };
+        div()
+            .h(px(38.))
+            .flex_none()
+            .flex()
+            .child(
+                div()
+                    .id("drag")
+                    .flex_1()
+                    .h_full()
+                    .pl_5()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .window_control_area(WindowControlArea::Drag)
+                    .when(cfg!(not(windows)), |d| {
+                        d.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+                    })
+                    .children([8., 15., 10.].map(bar))
+                    .child(div().ml_2().font_weight(FontWeight::SEMIBOLD).child("Talkwisp")),
+            )
+            .child(button("min", "min", WindowControlArea::Min, hover()))
+            .child(button("max", "max", WindowControlArea::Max, hover()))
+            .child(button("close", "x", WindowControlArea::Close, rgb(p().danger_over)))
+    }
+
+    fn home(&self, cx: &mut Cx) -> impl IntoElement {
+        let offline = self.state == State::Offline;
+        let bookmarks = self.core.settings().bookmarks;
+        div()
+            .id("home")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .justify_center()
+            .items_center()
+            .gap(px(48.))
+            .p_6()
+            .child(
+                panel()
+                    .w(px(390.))
+                    .p(px(28.))
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).child(tr!("Join the conversation")))
+                    .child(div().text_color(rgb(p().muted)).child(tr!("Enter a TeamSpeak 3 server address and a nickname.")))
+                    .child(field(tr!("Server address"), Input::new(&self.address)))
+                    .child(field(tr!("Nickname"), Input::new(&self.nickname)))
+                    .child(
+                        div()
+                            .id("more")
+                            .cursor_pointer()
+                            .text_color(rgb(p().muted))
+                            .hover(|s| s.text_color(rgb(p().ink)))
+                            .child(if self.more { tr!("Hide password and start channel") } else { tr!("Password and start channel…") })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.more = !this.more;
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.more, |d| {
+                        d.child(field(tr!("Server password (empty: use the saved one)"), Input::new(&self.password)))
+                            .child(field(tr!("Channel"), Input::new(&self.channel)))
+                    })
+                    .child(if offline {
+                        primary("go", tr!("Connect")).on_click(cx.listener(|this, _, _, cx| this.connect(cx)))
+                    } else {
+                        primary("cancel", tr!("Cancel")).on_click(cx.listener(|this, _, _, _| this.core.send(Cmd::Disconnect)))
+                    })
+                    .when(!self.info.is_empty(), |d| {
+                        d.child(div().text_color(rgb(if offline { p().danger } else { p().muted })).child(self.info.clone()))
+                    }),
+            )
+            .when(!bookmarks.is_empty(), |d| {
+                d.child(
+                    div()
+                        .w(px(340.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(tr!("Recent servers")))
+                        .children(bookmarks.into_iter().take(6).enumerate().map(|(i, b)| {
+                            let gone = b.address.clone();
+                            div()
+                                .id(("bookmark", i))
+                                .bg(p().glass)
+                                .border_1()
+                                .border_color(line())
+                                .rounded(r(16.))
+                                .px_4()
+                                .py_3()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(hover()))
+                                .child(avatar(&b.name, 40., false))
+                                .child(div().flex_1().min_w_0().truncate().child(b.name.clone()))
+                                .when(b.password.is_some(), |d| d.child(icon("lock", rgb(p().muted), 16.)))
+                                .child(
+                                    div()
+                                        .id("forget")
+                                        .p_1()
+                                        .rounded_full()
+                                        .hover(|s| s.bg(hover()))
+                                        .child(icon("x", rgb(p().muted), 16.))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.core.forget(&gone);
+                                            cx.notify();
+                                        })),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let address = b.address.clone();
+                                    this.connect_to(address, window, cx);
+                                }))
+                        })),
+                )
+            })
+    }
+
+    fn channel_row(&self, i: usize, c: &ChannelView, here: bool, cx: &mut Cx) -> AnyElement {
+        if let Some(s) = &c.spacer {
+            let text = if s.align == '*' {
+                let unit = if s.text.is_empty() { " " } else { &s.text };
+                unit.chars().cycle().take(120).collect()
+            } else {
+                s.text.clone()
+            };
+            let id = c.id;
+            return div()
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| this.open_menu(menu::Target::Channel(id), e.position, cx)))
+                .flex()
+                .when(s.align == 'c', |d| d.justify_center())
+                .when(s.align == 'r', |d| d.justify_end())
+                .px(px(10.))
+                .pt_2()
+                .pb_1()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(12.))
+                .text_color(rgb(p().muted))
+                .child(text)
+                .into_any_element();
+        }
+        let (id, name, locked) = (c.id, c.name.clone(), c.locked);
+        div()
+            .id(("channel", i))
+            .group("channel")
+            .flex()
+            .items_center()
+            .gap_2()
+            .pl(px(10. + 14. * c.depth as f32))
+            .pr(px(10.))
+            .py(px(6.))
+            .rounded(r(10.))
+            .cursor_pointer()
+            .hover(|s| s.bg(hover()))
+            .when(here, |d| d.bg(p().soft()).text_color(rgb(p().link)))
+            .child({
+                let (name, color, text) = entry_look(c.entry);
+                div()
+                    .id("entry")
+                    .child(icon(name, rgb(color), 16.))
+                    .tooltip(move |w, cx| Tooltip::new(text).build(w, cx))
+            })
+            .children(self.icon_of(c.icon, 15.))
+            .child(div().flex_1().min_w_0().truncate().child(c.name.clone()))
+            .child(
+                div()
+                    .id("info")
+                    .invisible()
+                    .group_hover("channel", |s| s.visible())
+                    .child(icon("info", rgb(p().muted), 16.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.open_channel(id, cx);
+                    })),
+            )
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| this.open_menu(menu::Target::Channel(id), e.position, cx)))
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                if e.click_count() == 2 {
+                    this.join(id, name.clone(), locked, window, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn sidebar(&self, snap: &Snapshot, cx: &mut Cx) -> impl IntoElement {
+        let here = self.me().map(|c| c.channel);
+        let mut rows = Vec::new();
+        for (i, ch) in snap.channels.iter().enumerate() {
+            rows.push(self.channel_row(i, ch, here == Some(ch.id), cx));
+            for c in snap.clients.iter().filter(|c| c.channel == ch.id) {
+                let talking = self.talking.contains(&c.id);
+                let id = c.id;
+                rows.push(
+                    div()
+                        .id(("person", c.id as usize))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .pl(px(24. + 14. * ch.depth as f32))
+                        .pr(px(10.))
+                        .py(px(3.))
+                        .rounded(r(10.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(hover()))
+                        .text_color(rgb(if talking { p().ink } else { p().muted }))
+                        .child(div().size(px(7.)).flex_none().rounded_full().bg(rgb(if talking { p().accent } else { p().faint })))
+                        .child(div().flex_1().min_w_0().truncate().child(c.name.clone()))
+                        .child(self.badges(&c.badges, 15.))
+                        .child(flags(c))
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_profile(id, window, cx)))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| this.open_menu(menu::Target::Client(id), e.position, cx)))
+                        .into_any_element(),
+                );
+            }
+        }
+        panel()
+            .w(px(280.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .pt_4()
+            .px(px(10.))
+            .pb(px(10.))
+            .child(
+                div()
+                    .id("server")
+                    .mb_2()
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(r(10.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hover()))
+                    .children(self.icon_of(snap.icon, 18.))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(snap.server.clone()))
+                    .child(icon("info", rgb(p().muted), 16.))
+                    .on_click(cx.listener(|this, _, w, cx| this.open_server(w, cx))),
+            )
+            .child(div().id("tree").flex_1().min_h_0().overflow_y_scroll().children(rows))
+    }
+
+    fn people(&self, snap: &Snapshot, cx: &mut Cx) -> impl IntoElement {
+        let here = self.me().map(|c| c.channel);
+        div().id("people").max_h(px(270.)).flex_none().overflow_y_scroll().child(
+            div().flex().flex_wrap().gap_3().children(
+                snap.clients.iter().filter(|c| Some(c.channel) == here).map(|c| {
+                    let talking = self.talking.contains(&c.id);
+                    let id = c.id;
+                    div()
+                        .id(("card", c.id as usize))
+                        .relative()
+                        .w(px(138.))
+                        .pt_4()
+                        .pb_3()
+                        .px(px(10.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_2()
+                        .rounded(r(18.))
+                        .bg(p().glass)
+                        .border_1()
+                        .border_color(if talking { rgb(p().accent) } else { line() })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(hover()))
+                        .child(self.face(c, 56., talking))
+                        .child(div().max_w_full().truncate().font_weight(FontWeight::MEDIUM).child(c.name.clone()))
+                        .child(self.badges(&c.badges, 16.))
+                        .child(flags(c).absolute().top_2().right_2())
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_profile(id, window, cx)))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| this.open_menu(menu::Target::Client(id), e.position, cx)))
+                }),
+            ),
+        )
+    }
+
+    fn message_row(&self, i: usize, l: &Line, cx: &mut Cx) -> impl IntoElement {
+        let system = l.from.is_none();
+        let copy = l.body.text.clone();
+        div()
+            .id(("line", i))
+            .flex()
+            .gap_2()
+            .when(l.poke, |d| d.px_2().py_1().rounded(r(8.)).bg(p().danger_soft(0x26)))
+            .child(div().flex_none().pt(px(2.)).text_size(px(11.)).text_color(rgb(p().muted)).child(l.time.clone()))
+            .when_some(l.from.as_ref(), |d, (name, own)| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .max_w(px(160.))
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(if *own { p().warn } else { p().link }))
+                        .child(name.clone()),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(system, |d| d.text_color(rgb(p().muted)))
+                    .child(rich_text(("text", i), &l.body)),
+            )
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                this.toast(tr!("Message copied").into(), cx);
+            }))
+    }
+
+    fn chat(&self, cx: &mut Cx) -> impl IntoElement {
+        let room = self.rooms.iter().find(|r| r.id == self.room);
+        let rows: Vec<_> = room
+            .into_iter()
+            .flat_map(|r| r.lines.iter().enumerate())
+            .map(|(i, l)| self.message_row(i, l, cx).into_any_element())
+            .collect();
+        let empty = rows.is_empty();
+        panel()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .p(px(10.))
+            .child(
+                div().id("tabs").flex_none().flex().gap_1().overflow_x_scroll().children(self.rooms.iter().enumerate().map(|(i, r)| {
+                    let id = r.id;
+                    chip(("tab", i), r.name.clone(), id == self.room)
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_2()
+                        .when(r.unread, |d| d.child(div().size(px(6.)).rounded_full().bg(rgb(p().danger))))
+                        .on_click(cx.listener(move |this, _, window, cx| this.select_room(id, window, cx)))
+                })),
+            )
+            .child(
+                div()
+                    .id("log")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.log_scroll)
+                    .p(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(7.))
+                            .when(empty, |d| d.text_color(rgb(p().muted)).child(tr!("Nobody has written anything yet.")))
+                            .children(rows),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.message)))
+                    .child(self.round("send", "send", 38., false).on_click(cx.listener(|this, _, window, cx| this.send_message(window, cx)))),
+            )
+    }
+
+    fn round(&self, id: &'static str, name: &'static str, size: f32, off: bool) -> Stateful<Div> {
+        let (color, bg) = if off { (p().danger, p().danger_soft(0x33)) } else { (p().ink, hover()) };
+        self.round_with(id, name, size, color, bg, p().over)
+    }
+
+    fn round_with(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        size: f32,
+        color: u32,
+        bg: Rgba,
+        over: Rgba,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .relative()
+            .size(px(size))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(r(size / 2.))
+            .cursor_pointer()
+            .bg(bg)
+            .hover(move |s| s.bg(over))
+            .child(icon(name, rgb(color), 20.))
+    }
+
+    fn dock(&self, cx: &mut Cx) -> impl IntoElement {
+        let (muted, deaf) = (self.core.muted(), self.core.deaf());
+        let me = self.me();
+        let name = me.map(|c| c.name.clone()).unwrap_or_default();
+        let away = me.is_some_and(|c| c.away.is_some());
+        let talking = me.is_some_and(|c| self.talking.contains(&c.id));
+        let state = match () {
+            _ if self.state == State::Reconnecting => tr!("Reconnecting…"),
+            _ if deaf => tr!("Sound muted"),
+            _ if muted => tr!("Microphone muted"),
+            _ if talking => tr!("Talking"),
+            _ if away => tr!("Away"),
+            _ => tr!("Listening"),
+        };
+        let act = |a: Action| cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, _: &mut Cx| this.core.act(a));
+        let mic = if muted {
+            self.round("mic", "mic", 52., true)
+        } else {
+            self.round_with("mic", "mic", 52., p().on_accent, rgb(p().accent), rgb(p().accent_over))
+        };
+        panel()
+            .mx_6()
+            .mb_5()
+            .flex_none()
+            .px_4()
+            .py(px(10.))
+            .flex()
+            .items_center()
+            .gap_5()
+            .child(
+                div().flex_1().min_w_0().flex().items_center().gap_3().child(
+                    div()
+                        .id("me")
+                        .cursor_pointer()
+                        .children(me.map(|c| self.face(c, 42., talking)))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            if let Some(id) = this.me().map(|c| c.id) {
+                                this.open_profile(id, w, cx);
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+                        .child(div().text_size(px(12.)).text_color(rgb(p().muted)).child(state)),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(mic.on_click(act(Action::Mute)))
+                    .child(self.round("deaf", "ear", 42., deaf).on_click(act(Action::Deafen)))
+                    .child(self.round("away", "moon", 42., away).on_click(act(Action::Away)))
+                    .child(
+                        self.round_with("leave", "leave", 42., p().ink, hover(), rgb(p().danger_over))
+                            .on_click(cx.listener(|this, _, _, _| this.core.send(Cmd::Disconnect))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_3()
+                    .child(icon("vol", rgb(p().muted), 20.))
+                    .child(div().w(px(130.)).child(Slider::new(&self.volume)))
+                    .child(self.settings_button(cx)),
+            )
+    }
+
+    fn settings_button(&self, cx: &mut Cx) -> impl IntoElement {
+        self.round("settings", "gear", 42., false).on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
+    }
+
+    fn apply_look(&mut self, window: &mut Window, cx: &mut Cx) {
+        look::apply(&self.core.settings(), window, cx);
+        self.settle = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let _ = this.update_in(cx, |this, window, _| {
+                this.window_icon.update(window, this.core.dir());
+                this.core.update_settings(true, |_| {});
+            });
+        }));
+        cx.notify();
+    }
+
+    fn look_view(&self, s: &Settings, window: &Window, cx: &mut Cx) -> Div {
+        let dark = look::system_dark(window);
+        let chips = Look::ALL.into_iter().enumerate().map(|(i, (look, label))| {
+            let c = look.palette(s, dark);
+            let dot = div()
+                .size(px(16.))
+                .flex_none()
+                .rounded_full()
+                .border_1()
+                .border_color(p().over)
+                .bg(rgb(c.top))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().size(px(8.)).rounded_full().bg(rgb(c.accent)));
+            div()
+                .id(("look", i))
+                .px_3()
+                .py(px(6.))
+                .rounded(r(10.))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_color(rgb(if s.look == look { p().link } else { p().muted }))
+                .when(s.look == look, |d| d.bg(p().soft()))
+                .hover(|s| s.bg(hover()))
+                .child(dot)
+                .child(crate::i18n::tr(label))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.core.update_settings(false, |s| s.look = look);
+                    this.apply_look(window, cx);
+                }))
+        });
+        let color = |label: &'static str, state: &Entity<ColorPickerState>, now: u32, cx: &Cx| {
+            let state = state.read(cx);
+            let part = |label: &'static str, slider: &Entity<SliderState>| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().w(px(80.)).flex_none().child(label))
+                    .child(div().flex_1().child(Slider::new(slider)))
+            };
+            div()
+                .p_3()
+                .rounded(r(12.))
+                .bg(p().inset)
+                .text_color(rgb(p().muted))
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(div().size(px(28.)).flex_none().rounded(r(8.)).border_1().border_color(line()).bg(rgb(now)))
+                        .child(div().flex_1().text_color(rgb(p().ink)).child(label))
+                        .child(div().w(px(120.)).child(Input::new(state.hex_input()))),
+                )
+                .child(part(tr!("Hue"), state.sliders().hue()))
+                .child(part(tr!("Saturation"), state.sliders().saturation()))
+                .child(part(tr!("Lightness"), state.sliders().lightness()))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(div().flex().flex_wrap().gap_1().children(chips))
+            .when(s.look == Look::Custom, |d| {
+                d.child(color(tr!("Accent"), &self.accent, s.accent, cx))
+                    .child(color(tr!("Background"), &self.background, s.background, cx))
+                    .child(div().text_color(rgb(p().muted)).child(
+                        tr!("If text would be hard to read, Talkwisp slightly lightens or darkens the chosen colors."),
+                    ))
+            })
+    }
+
+    fn device_picker(&self, which: Picker, s: &Settings, cx: &mut Cx) -> impl IntoElement {
+        let (label, current, names) = match which {
+            Picker::Input => (tr!("Microphone"), &s.input_device, &self.devices.0),
+            Picker::Output => (tr!("Speakers"), &s.output_device, &self.devices.1),
+        };
+        let open = self.picker == Some(which);
+        let default = tr!("Default device");
+        let options = std::iter::once(None).chain(names.iter().cloned().map(Some));
+        field(
+            label,
+            div()
+                .rounded(r(12.))
+                .border_1()
+                .border_color(line())
+                .bg(p().inset)
+                .text_color(rgb(p().ink))
+                .child(
+                    div()
+                        .id(label)
+                        .px_3()
+                        .py_2()
+                        .truncate()
+                        .cursor_pointer()
+                        .child(current.clone().unwrap_or(default.into()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.picker = if open { None } else { Some(which) };
+                            cx.notify();
+                        })),
+                )
+                .when(open, |d| {
+                    d.children(options.enumerate().map(|(i, name)| {
+                        let on = *current == name;
+                        chip((label, i), name.clone().unwrap_or(default.into()), on).truncate().on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.core.update_settings(true, |s| match which {
+                                    Picker::Input => s.input_device = name.clone(),
+                                    Picker::Output => s.output_device = name.clone(),
+                                });
+                                this.picker = None;
+                                cx.notify();
+                            },
+                        ))
+                    }))
+                }),
+        )
+    }
+
+    fn language_view(&self, s: &Settings, cx: &mut Cx) -> impl IntoElement {
+        let system = std::iter::once(("", tr!("System")));
+        let languages = system.chain(crate::i18n::LANGUAGES.iter().map(|l| (l.code, l.name)));
+        div().flex().flex_wrap().gap_1().children(languages.enumerate().map(|(i, (code, name))| {
+            chip(("language", i), name, s.language == code)
+                .on_click(cx.listener(move |this, _, window, cx| this.set_language(code, window, cx)))
+        }))
+    }
+
+    fn about_view(&self, cx: &mut Cx) -> impl IntoElement {
+        let row = |label: &'static str| {
+            div().flex().items_center().gap_3().child(div().w(px(110.)).flex_none().text_color(rgb(p().muted)).child(label))
+        };
+        let link = |id: &'static str, text: &'static str, url: &'static str| {
+            div()
+                .id(id)
+                .text_color(rgb(p().link))
+                .cursor_pointer()
+                .hover(|s| s.underline())
+                .child(text)
+                .on_click(move |_, _, cx| open_link(url, cx))
+        };
+        let state = match &self.update {
+            Update::Unknown => String::new(),
+            Update::Checking => tr!("Checking…").into(),
+            Update::Latest => tr!("You have the latest version.").into(),
+            Update::Found(r) => trf!("Version {version} is available.", version = r.version),
+            Update::Loading(percent) => trf!("Downloading: {percent}%", percent),
+            Update::Failed(error) => trf!("Update failed: {error}", error),
+        };
+        let action = match &self.update {
+            Update::Checking | Update::Loading(_) => None,
+            Update::Found(r) if r.installable() => {
+                let r = r.clone();
+                Some(primary("update", tr!("Update now")).on_click(cx.listener(move |this, _, _, _| this.core.install_update(r.clone()))))
+            }
+            Update::Found(r) => {
+                let page = r.page.clone();
+                Some(primary("update", tr!("Open the download page")).on_click(move |_, _, cx| open_link(&page, cx)))
+            }
+            _ => Some(
+                chip("update", tr!("Check for updates"), true)
+                    .flex()
+                    .justify_center()
+                    .on_click(cx.listener(|this, _, _, _| this.core.check_update())),
+            ),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(row(tr!("Version")).child(format!("Talkwisp {VERSION}")))
+            .child(row(tr!("Author")).child(link("author", "Kwiasek", "https://github.com/Kwiasek")))
+            .child(row(tr!("Source code")).child(link("repository", REPOSITORY.trim_start_matches("https://"), REPOSITORY)))
+            .child(row(tr!("License")).child(link("license", "MIT / Apache-2.0", concat!(env!("CARGO_PKG_REPOSITORY"), "#license"))))
+            .when(!state.is_empty(), |d| d.child(div().pt_1().text_color(rgb(p().muted)).child(state)))
+            .children(action)
+    }
+
+    fn settings_view(&self, window: &Window, cx: &mut Cx) -> impl IntoElement {
+        let s = self.core.settings();
+        let db = self.core.audio.level_db();
+        let level = if db == 0. { 0. } else { ((db + 80.) / 80.).clamp(0., 1.) };
+        let heading = |t: &'static str| div().pt_2().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(t);
+        let slider = |label: String, state: &Entity<SliderState>| {
+            div().flex().flex_col().gap_2().text_color(rgb(p().muted)).child(label).child(Slider::new(state))
+        };
+        let modes = [
+            (VoiceMode::Activation, tr!("Voice activation")),
+            (VoiceMode::PushToTalk, tr!("Push to talk")),
+            (VoiceMode::Always, tr!("Always on")),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(tr!("Settings")))
+            .child(heading(tr!("Language")))
+            .child(self.language_view(&s, cx))
+            .child(heading(tr!("Theme")))
+            .child(self.look_view(&s, window, cx))
+            .child(heading(tr!("Audio")))
+            .child(self.device_picker(Picker::Input, &s, cx))
+            .child(self.device_picker(Picker::Output, &s, cx))
+            .child(div().flex().gap_1().children(modes.into_iter().enumerate().map(|(i, (m, label))| {
+                chip(("mode", i), label, s.mode == m).on_click(cx.listener(move |this, _, _, cx| {
+                    this.core.update_settings(true, |s| s.mode = m);
+                    cx.notify();
+                }))
+            })))
+            .child(
+                div().h(px(6.)).rounded_full().bg(p().inset).child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .w(relative(level))
+                        .bg(rgb(if s.mode == VoiceMode::Activation && db < s.threshold_db { p().faint } else { p().accent })),
+                ),
+            )
+            .when(s.mode == VoiceMode::Activation, |d| {
+                d.child(slider(trf!("Activation threshold: {value} dB", value = s.threshold_db.round()), &self.threshold))
+            })
+            .child(slider(trf!("Microphone gain: {value}%", value = (s.mic_gain * 100.).round()), &self.gain))
+            .child(heading(tr!("Hotkeys")))
+            .child(div().text_color(rgb(p().muted)).child(
+                tr!("They also work outside the program's window. Click a field and press a key, a combination or a side mouse button (Esc cancels)."),
+            ))
+            .children(Action::ALL.into_iter().enumerate().map(|(i, a)| {
+                let key = s.hotkeys.get(a);
+                let capturing = self.capturing == Some(a);
+                let text = match key {
+                    _ if capturing => tr!("Press a key…").into(),
+                    Some(k) => k.label.clone(),
+                    None => tr!("Not set").into(),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(a.label()))
+                    .child(
+                        div()
+                            .id(("hotkey", i))
+                            .w(px(180.))
+                            .py(px(6.))
+                            .flex()
+                            .justify_center()
+                            .rounded(r(10.))
+                            .border_1()
+                            .border_color(if capturing { rgb(p().accent) } else { line() })
+                            .text_color(rgb(if key.is_some() || capturing { p().ink } else { p().muted }))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(hover()))
+                            .child(text)
+                            .on_click(cx.listener(move |this, _, _, cx| this.capture(a, cx))),
+                    )
+                    .child(
+                        div()
+                            .id(("clear", i))
+                            .size(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(hover()))
+                            .child(icon("x", rgb(p().muted), 16.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.core.update_settings(true, |s| s.hotkeys.set(a, None));
+                                cx.notify();
+                            })),
+                    )
+            }))
+            .child(heading(tr!("Event sounds")))
+            .child(div().flex().gap_1().children([(true, tr!("On")), (false, tr!("Off"))].map(|(on, label)| {
+                chip(label, label, s.sounds == on).on_click(cx.listener(move |this, _, _, cx| {
+                    this.core.update_settings(true, |s| s.sounds = on);
+                    cx.notify();
+                }))
+            })))
+            .when(s.sounds, |d| {
+                d.child(slider(trf!("Sound volume: {value}%", value = (s.sounds_volume * 100.).round()), &self.sounds_volume)).child(
+                    chip("try", tr!("Play a sample"), false)
+                        .on_click(cx.listener(|this, _, _, _| this.core.audio.effect(crate::sounds::Sound::Joined))),
+                )
+            })
+            .child(heading(tr!("About")))
+            .child(self.about_view(cx))
+            .child(primary("done", tr!("Done")).on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))))
+    }
+
+    fn modal_view(&self, window: &Window, cx: &mut Cx) -> Option<impl IntoElement> {
+        let title = |t: String| div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).truncate().child(t);
+        let body = match &self.modal {
+            Modal::None => return None,
+            Modal::Settings => self.settings_view(window, cx).into_any_element(),
+            Modal::Password { name, wrong, .. } => div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(title(name.clone()))
+                .when(*wrong, |d| d.child(div().text_color(rgb(p().danger)).child(tr!("The password is wrong. Enter the current one."))))
+                .child(field(tr!("This channel needs a password"), Input::new(&self.channel_password)))
+                .child(primary("enter", tr!("Join")).on_click(cx.listener(|this, _, w, cx| this.join_with_password(w, cx))))
+                .into_any_element(),
+            _ => self.panel_view(cx)?,
+        };
+        Some(
+            div()
+                .id("backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(rgba(0x00000099))
+                .flex()
+                .items_center()
+                .justify_center()
+                .py_8()
+                .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
+                .child(
+                    div()
+                        .id("modal")
+                        .occlude()
+                        .w(px(480.))
+                        .max_h_full()
+                        .overflow_y_scroll()
+                        .p_6()
+                        .rounded(r(22.))
+                        .border_1()
+                        .border_color(line())
+                        .bg(rgb(p().solid))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(body),
+                ),
+        )
+    }
+}
+
+impl Render for Talkwisp {
+    fn render(&mut self, window: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        let connected = matches!(self.state, State::Online | State::Reconnecting);
+        let snap = if connected { self.snap.clone() } else { None };
+        div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .bg(linear_gradient(
+                160.,
+                linear_color_stop(rgb(p().top), 0.),
+                linear_color_stop(rgb(p().bottom), 1.),
+            ))
+            .text_color(rgb(p().ink))
+            .text_size(px(14.))
+            .font_family(FONT)
+            .capture_key_down(cx.listener(Self::on_key))
+            .when(!p().flat, |d| {
+                let [(a, x), (b, y)] = p().glow;
+                d.child(glow(a, x).top(px(-60.)).right(px(160.))).child(glow(b, y).bottom(px(-40.)).left(px(-20.)))
+            })
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .map(|d| if Self::own_titlebar(window) { d.child(self.titlebar()) } else { d.child(div().h(px(16.)).flex_none()) })
+                    .map(|d| match &snap {
+                        Some(snap) => {
+                            let here = self.me().and_then(|me| snap.channels.iter().find(|c| c.id == me.channel));
+                            let topic = here.map(|c| richtext::parse(&c.topic).text).unwrap_or_default();
+                            d.child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .flex()
+                                    .gap_6()
+                                    .px_6()
+                                    .pb_4()
+                                    .child(self.sidebar(snap, cx))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_4()
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_3()
+                                                            .child(
+                                                                div()
+                                                                    .min_w_0()
+                                                                    .text_size(px(25.))
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .truncate()
+                                                                    .child(here.map(|c| c.name.clone()).unwrap_or_default()),
+                                                            )
+                                                            .children(here.map(|c| c.id).map(|id| {
+                                                                self.round("about-channel", "info", 30., false)
+                                                                    .on_click(cx.listener(move |this, _, _, cx| this.open_channel(id, cx)))
+                                                            })),
+                                                    )
+                                                    .when(!topic.is_empty(), |d| {
+                                                        d.child(div().text_color(rgb(p().muted)).truncate().child(topic))
+                                                    }),
+                                            )
+                                            .child(self.people(snap, cx))
+                                            .child(self.chat(cx)),
+                                    ),
+                            )
+                            .child(self.dock(cx))
+                        }
+                        None => d
+                            .child(self.home(cx))
+                            .child(div().flex_none().pb_5().flex().justify_center().child(self.settings_button(cx))),
+                    }),
+            )
+            .children(self.modal_view(window, cx))
+            .children(self.menu_view(cx))
+            .child(
+                div().absolute().top(px(48.)).right(px(24.)).w(px(340.)).flex().flex_col().gap_2().children(
+                    self.toasts.iter().map(|(_, t)| {
+                        div()
+                            .px_4()
+                            .py_3()
+                            .rounded(r(14.))
+                            .bg(rgb(p().toast))
+                            .border_1()
+                            .border_color(p().danger_soft(0x66))
+                            .child(t.clone())
+                    }),
+                ),
+            )
+    }
+}

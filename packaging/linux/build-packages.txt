@@ -1,0 +1,1 @@
+build-essential cmake clang pkg-config libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev

@@ -1,0 +1,96 @@
+[package]
+name = "talkwisp"
+version = "0.8.0"
+edition = "2021"
+description = "A light voice chat client for TeamSpeak 3 servers"
+authors = ["Kwiasek"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Kwiasek/talkwisp"
+readme = "README.md"
+publish = false
+default-run = "talkwisp"
+
+[features]
+# Sample data instead of a server, for looking at the interface.
+demo = []
+
+[build-dependencies]
+winresource = "0.1"
+
+[dependencies]
+anyhow = "1"
+audiopus = "0.3.0-rc.0"
+cpal = "0.18"
+futures = "0.3"
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+gpui-component = "1.1.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+md-5 = "0.11"
+raw-window-handle = "0.6"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "system-proxy"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sys-locale = "0.3"
+time = { version = "0.3", features = ["local-offset"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tsclientlib = { git = "https://github.com/ReSpeak/tsclientlib", rev = "ee3bc6f45a7137db7793ba5593a321df400d53e5" }
+tsproto-packets = { git = "https://github.com/ReSpeak/tsclientlib", rev = "ee3bc6f45a7137db7793ba5593a321df400d53e5" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_EnhancedStorage", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+chacha20poly1305 = "0.10"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+keyring = { version = "3", default-features = false, features = ["async-secret-service", "tokio", "crypto-rust"] }
+ksni = { version = "0.3", features = ["blocking"] }
+notify-rust = "4"
+x11rb = "0.13"
+
+# One change from the original: bans without an IP address can be read (look for "Talkwisp" in Messages.toml).
+[patch."https://github.com/ReSpeak/tsclientlib"]
+tsproto-structs = { path = "vendor/tsproto-structs" }
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[package.metadata.deb]
+maintainer = "Kwiasek <86431269+Kwiasek@users.noreply.github.com>"
+section = "net"
+depends = "$auto, libvulkan1, libxkbcommon-x11-0, libwayland-client0"
+recommends = "mesa-vulkan-drivers, xdg-utils, gnome-keyring | kwalletmanager"
+extended-description = """\
+Talkwisp connects to TeamSpeak 3 servers. It has voice and text chat, channel and \
+server administration, global hotkeys, themes and several languages."""
+assets = [
+    ["target/release/talkwisp", "usr/bin/", "755"],
+    ["packaging/linux/talkwisp.desktop", "usr/share/applications/", "644"],
+    ["packaging/linux/talkwisp.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["packaging/linux/io.github.kwiasek.talkwisp.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["LICENSE-MIT", "usr/share/doc/talkwisp/", "644"],
+    ["LICENSE-APACHE", "usr/share/doc/talkwisp/", "644"],
+    ["dist/THIRD-PARTY-LICENSES.html", "usr/share/doc/talkwisp/", "644"],
+]
+
+[package.metadata.generate-rpm]
+summary = "Light voice chat client for TeamSpeak 3 servers"
+assets = [
+    { source = "target/release/talkwisp", dest = "/usr/bin/talkwisp", mode = "755" },
+    { source = "packaging/linux/talkwisp.desktop", dest = "/usr/share/applications/talkwisp.desktop", mode = "644" },
+    { source = "packaging/linux/talkwisp.svg", dest = "/usr/share/icons/hicolor/scalable/apps/talkwisp.svg", mode = "644" },
+    { source = "packaging/linux/io.github.kwiasek.talkwisp.metainfo.xml", dest = "/usr/share/metainfo/io.github.kwiasek.talkwisp.metainfo.xml", mode = "644" },
+    { source = "LICENSE-MIT", dest = "/usr/share/licenses/talkwisp/LICENSE-MIT", mode = "644" },
+    { source = "LICENSE-APACHE", dest = "/usr/share/licenses/talkwisp/LICENSE-APACHE", mode = "644" },
+    { source = "dist/THIRD-PARTY-LICENSES.html", dest = "/usr/share/licenses/talkwisp/THIRD-PARTY-LICENSES.html", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+vulkan-loader = "*"
+libxkbcommon-x11 = "*"
+libwayland-client = "*"
