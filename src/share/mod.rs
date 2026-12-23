@@ -74,6 +74,8 @@ pub enum ShareCmd {
     Stop,
     Watch(u16),
     Unwatch,
+    /// Sharing was switched on or off in the settings.
+    Switched,
 }
 
 /// A picture to draw, in BGRA.

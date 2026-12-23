@@ -613,7 +613,7 @@ pub async fn run(
                     let me = snap.clients.iter().find(|c| c.id == snap.own);
                     away.store(me.is_some_and(|c| c.away.is_some()), Relaxed);
                     files.want_visible(&snap);
-                    audio.forget_absent(&snap);
+                    audio.people(&snap);
                     shares.people(&snap);
                     ui(Ui::Snapshot(snap));
                 }

@@ -12,7 +12,7 @@ use tsclientlib::ClientId;
 use crate::audio::Audio;
 use crate::hotkeys::{Action, Listener};
 use crate::session::{self, Cmd, Params, Sink, State, Ui};
-use crate::settings::{Settings, Store};
+use crate::settings::{BookmarkForm, Settings, Store};
 use crate::sounds::Sound;
 use crate::update::{self, Release, Update};
 
@@ -197,10 +197,16 @@ impl Core {
         if !(3..=30).contains(&nickname.chars().count()) {
             return Err(tr!("The nickname must have 3 to 30 characters").into());
         }
+        // A nickname just typed in the form wins over the one saved for the server.
+        let usual = self.settings().nickname == nickname;
         self.update_settings(true, |s| {
             s.nickname = nickname.clone();
             s.visit(&address);
         });
+        let saved = self.settings().bookmarks.into_iter().find(|b| b.address == address);
+        let (own_nickname, own_channel) = saved.map(|b| (b.nickname, b.channel)).unwrap_or_default();
+        let nickname = if own_nickname.is_empty() || !usual { nickname } else { own_nickname };
+        let channel = if channel.trim().is_empty() { own_channel } else { channel };
         *self.address.lock().unwrap() = address.clone();
         *self.typed.lock().unwrap() =
             (!password.is_empty()).then(|| (address.clone(), password.clone()));
@@ -271,6 +277,23 @@ impl Core {
     pub fn set_channel_password(&self, channel: u64, password: Option<&str>) {
         let address = self.address.lock().unwrap().clone();
         self.update_settings(true, |s| s.set_channel_password(&address, channel, password));
+    }
+
+    pub fn save_bookmark(&self, old: Option<&str>, form: BookmarkForm) -> Result<(), &'static str> {
+        let mut result = Ok(());
+        self.update_settings(true, |s| result = s.save_bookmark(old, form));
+        result
+    }
+
+    /// Stops or lets through the voice of a person, on every server and after a restart.
+    pub fn silence(&self, uid: &str, name: &str, on: bool) {
+        self.update_settings(true, |s| {
+            if on {
+                s.silenced.insert(uid.into(), name.into());
+            } else {
+                s.silenced.remove(uid);
+            }
+        });
     }
 
     /// Removes the server from the list together with its password.

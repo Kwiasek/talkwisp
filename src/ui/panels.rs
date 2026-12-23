@@ -5,6 +5,7 @@ use gpui_component::input::Textarea;
 use tsclientlib::ChannelType;
 
 use super::*;
+use crate::settings::BookmarkForm;
 use crate::admin::{Admin, ChannelForm, Password, ServerForm};
 use crate::model::{Badge, Group};
 use crate::perms;
@@ -300,6 +301,59 @@ impl Talkwisp {
         self.close_modal(cx);
     }
 
+    pub(super) fn open_bookmark(&mut self, address: Option<String>, window: &mut Window, cx: &mut Cx) {
+        let b = self.core.settings().bookmarks.into_iter().find(|b| Some(&b.address) == address.as_ref());
+        let name = b.as_ref().filter(|b| b.name != b.address).map(|b| b.name.clone()).unwrap_or_default();
+        self.auto = b.as_ref().is_some_and(|b| b.auto);
+        let (nickname, channel) = b.map(|b| (b.nickname, b.channel)).unwrap_or_default();
+        self.fill(&self.f_name.clone(), name, window, cx);
+        self.fill(&self.f_topic.clone(), address.clone().unwrap_or_default(), window, cx);
+        self.fill(&self.f_value.clone(), nickname, window, cx);
+        self.fill(&self.f_max.clone(), channel, window, cx);
+        self.fill(&self.f_password.clone(), String::new(), window, cx);
+        self.drop_password = false;
+        self.modal = Modal::Bookmark(address);
+        cx.notify();
+    }
+
+    pub(super) fn save_bookmark(&mut self, cx: &mut Cx) {
+        let Modal::Bookmark(old) = &self.modal else { return };
+        let read = |i: &Entity<InputState>| i.read(cx).value().to_string();
+        let typed = read(&self.f_password);
+        let form = BookmarkForm {
+            address: read(&self.f_topic),
+            name: read(&self.f_name),
+            nickname: read(&self.f_value),
+            channel: read(&self.f_max),
+            auto: self.auto,
+            password: if self.drop_password { Some(String::new()) } else { Some(typed).filter(|t| !t.is_empty()) },
+        };
+        match self.core.save_bookmark(old.as_deref(), form) {
+            Ok(()) => self.close_modal(cx),
+            Err(e) => self.toast(e.into(), cx),
+        }
+    }
+
+    fn bookmark_view(&self, address: Option<&str>, cx: &mut Cx) -> AnyElement {
+        let locked = self.core.settings().bookmarks.iter().any(|b| Some(b.address.as_str()) == address && b.password.is_some());
+        let label = if locked { tr!("New password (empty: no change)") } else { tr!("Password (optional)") };
+        column()
+            .child(title(if address.is_some() { tr!("Edit server") } else { tr!("Add a server") }))
+            .child(field(tr!("Server address"), Input::new(&self.f_topic)))
+            .child(field(tr!("Name on the list (optional)"), Input::new(&self.f_name)))
+            .child(field(tr!("Nickname on this server (empty: the usual one)"), Input::new(&self.f_value)))
+            .child(field(tr!("Start channel (optional)"), Input::new(&self.f_max)))
+            .child(self.password_field(label, locked, cx))
+            .child(row().children([(false, tr!("Connect when I click")), (true, tr!("Connect when Talkwisp starts"))].map(|(on, label)| {
+                chip(label, label, self.auto == on).on_click(cx.listener(move |this, _, _, cx| {
+                    this.auto = on;
+                    cx.notify();
+                }))
+            })))
+            .child(primary("save", tr!("Save")).on_click(cx.listener(|this, _, _, cx| this.save_bookmark(cx))))
+            .into_any_element()
+    }
+
     fn save_server(&mut self, cx: &mut Cx) {
         let name = self.f_name.read(cx).value().trim().to_string();
         let max = self.f_max.read(cx).value().trim().parse::<u16>();
@@ -481,7 +535,21 @@ impl Talkwisp {
             let granted = c.talk_granted;
             view = view
                 .child(field(tr!("Volume of this person"), slider::slider(&self.user_volume)))
-                .child(div().text_color(rgb(p().muted)).child(format!("{:.0}%", v * 100.)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(div().flex_1().text_color(rgb(p().muted)).child(format!("{:.0}%", v * 100.)))
+                        .when(!c.uid.is_empty(), |d| {
+                            let silenced = self.core.settings().silenced.contains_key(&c.uid);
+                            let (uid, name) = (c.uid.clone(), c.name.clone());
+                            let label = if silenced { tr!("Unmute for me") } else { tr!("Mute for me") };
+                            d.child(chip("silence", label, silenced).on_click(cx.listener(move |this, _, _, cx| {
+                                this.core.silence(&uid, &name, !silenced);
+                                cx.notify();
+                            })))
+                        }),
+                )
                 .child(
                     row()
                         .when(can.write, |d| {
@@ -879,6 +947,7 @@ impl Talkwisp {
             Modal::Channel(id) => self.channel_view(*id, cx),
             Modal::EditChannel { id, described, .. } => self.edit_view(*id, *described, cx),
             Modal::Perms(id) => self.perms_view(*id, cx),
+            Modal::Bookmark(address) => self.bookmark_view(address.as_deref(), cx),
             Modal::Server => self.server_view(cx),
             Modal::Bans => self.bans_view(cx),
             Modal::Files { channel, folder } => self.files_view(*channel, folder, cx),
@@ -957,6 +1026,12 @@ impl Talkwisp {
                     self.show_picture(Some(crate::share::Picture { width: w, height: h, data }), window, cx);
                 }
                 self.share.wide = view == "watch-wide";
+            }
+            "home" => self.state = State::Offline,
+            "bookmark" => {
+                self.state = State::Offline;
+                let address = self.core.settings().bookmarks.first().map(|b| b.address.clone());
+                self.open_bookmark(address, window, cx);
             }
             "server" => self.open_server(window, cx),
             "password" => self.ask_password(3, "Quiet corner".into(), true, window, cx),

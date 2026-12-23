@@ -59,7 +59,7 @@ impl Talkwisp {
 
     /// The button in the bottom bar: starts choosing, or ends the sharing.
     pub(super) fn share_button(&self, cx: &mut Cx) -> Option<impl IntoElement> {
-        if !share::SUPPORTED {
+        if !share::SUPPORTED || !self.core.settings().screen_sharing {
             return None;
         }
         let on = self.share.view.viewers.is_some();
