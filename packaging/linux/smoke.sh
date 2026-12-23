@@ -8,17 +8,31 @@ for view in main settings profile; do
   echo '{"look":"green","language":"en"}' > "$data/settings.json"
   RUST_LOG=warn TALKWISP_DATA="$data" TALKWISP_DEMO_VIEW=$view "$1" > "smoke/$view.txt" 2>&1 &
   pid=$!
-  sleep 8
-  window="$(xwininfo -root -tree | awk '/"Talkwisp"/{print $1; exit}')"
-  if ! kill -0 "$pid" || [ -z "$window" ]; then
+  # A busy machine may need several seconds just to start the software graphics driver.
+  colors=0
+  for try in $(seq 20); do
+    sleep 2
+    if ! kill -0 "$pid"; then
+      cat "smoke/$view.txt"
+      echo "$view: the program has closed"
+      exit 1
+    fi
+    window="$(xwininfo -root -tree | awk '/"Talkwisp"/{print $1; exit}')"
+    [ -n "$window" ] || continue
+    # The window cannot be photographed before it is shown.
+    xwd -silent -id "$window" 2>/dev/null | convert xwd:- "smoke/$view.png" 2>/dev/null || continue
+    colors="$(identify -format %k "smoke/$view.png")"
+    [ "$colors" -gt 200 ] && break
+  done
+  echo "$view: $colors colors after $((try * 2)) s"
+  [ "$colors" -gt 200 ] || failed=1
+  # It also has to stay open.
+  sleep 3
+  if ! kill -0 "$pid"; then
     cat "smoke/$view.txt"
-    echo "$view: the program has closed or has no window"
+    echo "$view: the program has closed"
     exit 1
   fi
-  xwd -silent -id "$window" | convert xwd:- "smoke/$view.png"
-  colors="$(identify -format %k "smoke/$view.png")"
-  echo "$view: $colors colors"
-  [ "$colors" -gt 200 ] || failed=1
   kill "$pid"
   wait "$pid" 2>/dev/null
 done
