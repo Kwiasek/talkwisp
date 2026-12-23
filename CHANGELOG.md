@@ -2,7 +2,7 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
-## Unreleased
+## 0.12.0
 
 - A person can be muted just for you, from their menu or profile. The program remembers it on every server, and the settings list everyone you muted
 - Noise suppression for the microphone, on by default, and an optional boost for quiet speech
