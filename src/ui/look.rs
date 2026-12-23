@@ -2,7 +2,9 @@
 
 use std::cell::Cell;
 
-use gpui::{px, rgb, rgba, App, Hsla, Pixels, Rgba, Window, WindowAppearance};
+use gpui::{
+    linear_color_stop, linear_gradient, px, rgb, rgba, App, BoxShadow, Hsla, Pixels, Rgba, Styled, Window, WindowAppearance,
+};
 use gpui_component::{Theme, ThemeMode};
 use serde::{Deserialize, Serialize};
 
@@ -76,8 +78,12 @@ pub struct Palette {
     pub info: u32,
     pub danger_over: u32,
     pub toast: u32,
-    pub glow: [(u32, f32); 2],
+    pub glow: [(u32, f32); 3],
+    /// Glass panels: the upper and lower end of the fill, the bright rim and the shadow below.
     pub glass: Rgba,
+    pub glass_low: Rgba,
+    pub rim: Rgba,
+    pub shade: Rgba,
     pub line: Rgba,
     pub hover: Rgba,
     pub over: Rgba,
@@ -114,6 +120,11 @@ fn legible(color: u32, to: u32, on: &[u32], min: f32) -> u32 {
         .unwrap_or(to)
 }
 
+/// What a transparent color looks like over an opaque one.
+fn over(below: u32, c: Rgba) -> u32 {
+    mix(below, hex(Rgba { a: 1., ..c }.into()), c.a)
+}
+
 fn alpha(c: u32, a: u32) -> Rgba {
     rgba(c << 8 | a)
 }
@@ -130,16 +141,27 @@ impl Palette {
             (true, _) => (mix(top, 0, 0.5), mix(tint, 0xffffff, 0.03), mix(tint, 0xffffff, 0.06)),
             (false, _) => (mix(top, accent, 0.05), mix(top, 0xffffff, 0.6), mix(top, 0xffffff, 0.85)),
         };
-        let glass = match (dark, flat) {
-            (_, true) => rgb(solid),
-            (true, _) => alpha(mix(accent, 0xffffff, 0.55), 0x12),
-            (false, _) => rgba(0xffffff99),
-        };
         let accent = legible(accent, front, &[top, solid], 3.);
         // The selection is the hardest background for accent-colored text.
         let chosen = mix(solid, accent, 0.14);
         let chosen_top = mix(mix(top, front, 0.08), accent, 0.14);
-        let on = [top, bottom, solid, popup, mix(solid, front, 0.08), chosen, chosen_top];
+        let (glass, glass_low) = match (dark, flat) {
+            (_, true) => (rgb(solid), rgb(solid)),
+            (true, _) => (alpha(mix(accent, 0xffffff, 0.7), 0x1e), alpha(mix(accent, 0xffffff, 0.7), 0x0c)),
+            (false, _) => (rgba(0xffffffb8), rgba(0xffffff8c)),
+        };
+        // Patches of color show through the glass, so they are only as strong as the text on them allows.
+        let glow = match (dark, flat) {
+            (_, true) => [(0, 0.); 3],
+            (true, _) => [(mix(accent, 0, 0.45), 0.9), (mix(mix(accent, 0xff4a70, 0.75), 0, 0.45), 0.75), (mix(mix(accent, 0x3a50ff, 0.75), 0, 0.3), 0.85)],
+            (false, _) => [(accent, 0.34), (mix(accent, 0xff7a60, 0.7), 0.24), (mix(accent, 0x6a7cff, 0.7), 0.26)],
+        }
+        .map(|(c, a)| {
+            let strength = (0..=20).map(|i| a * (1. - i as f32 / 20.)).find(|a| contrast(front, over(mix(top, c, *a), glass)) >= if dark { 7.5 } else { 9. });
+            (c, strength.unwrap_or(0.))
+        });
+        let lit = glow.map(|(c, a)| over(mix(top, c, a), glass));
+        let on = [top, bottom, solid, popup, mix(solid, front, 0.08), chosen, chosen_top, lit[0], lit[1], lit[2]];
         // A bright accent also lightens the dialogs, so the background moves further if needed.
         if top != back && on.iter().any(|b| contrast(front, *b) < 7.) {
             let further = mix(top, back, 0.2);
@@ -168,12 +190,11 @@ impl Palette {
             info: text(if dark { 0x8fb8ff } else { 0x2a5db0 }, 4.5),
             danger_over: if dark { 0xc8432f } else { 0xf2a899 },
             toast: mix(solid, danger, 0.16),
-            glow: match (dark, flat) {
-                (_, true) => [(0, 0.); 2],
-                (true, _) => [(mix(accent, 0, 0.55), 0.5), (mix(mix(accent, 0xff7a60, 0.6), 0, 0.6), 0.35)],
-                (false, _) => [(accent, 0.16), (mix(accent, 0xff7a60, 0.7), 0.1)],
-            },
+            glow,
             glass,
+            glass_low,
+            rim: rgba(if dark { 0xffffff66 } else { 0xffffffff }),
+            shade: alpha(if dark { 0 } else { mix(accent, 0, 0.7) }, if dark { 0x52 } else { 0x26 }),
             line: alpha(front, if flat { 0x30 } else { 0x20 }),
             hover: alpha(front, if dark { 0x1c } else { 0x12 }),
             over: alpha(front, if dark { 0x33 } else { 0x20 }),
@@ -202,6 +223,63 @@ pub fn r(size: f32) -> Pixels {
     px(if p().flat { size.min(3.) } else { size })
 }
 
+fn shadow(y: f32, blur: f32, spread: f32, color: Rgba) -> BoxShadow {
+    BoxShadow::new(px(0.), px(y), color.into()).blur_radius(px(blur)).spread_radius(px(spread))
+}
+
+fn faded(c: Rgba, by: f32) -> Rgba {
+    Rgba { a: c.a * by, ..c }
+}
+
+/// The light on the edges of glass: bright above, weaker below, and a soft shine inside.
+fn edges(size: f32) -> Vec<BoxShadow> {
+    let rim = p().rim;
+    vec![
+        shadow(1., 0.5, 0., rim).inset(),
+        shadow(-1., 0.5, 0., faded(rim, 0.35)).inset(),
+        shadow(0., size, 0., faded(rim, if p().dark { 0.14 } else { 0.5 })).inset(),
+    ]
+}
+
+/// Makes an element a sheet of glass lying above the background.
+pub fn glass<E: Styled>(e: E, rounding: f32) -> E {
+    let c = p();
+    let e = e.border_1().border_color(c.line).rounded(r(rounding));
+    if c.flat {
+        return e.bg(c.glass);
+    }
+    // Small sheets lie closer to the background.
+    let mut shadows = vec![if rounding > 24. { shadow(10., 28., -6., c.shade) } else { shadow(4., 12., -3., c.shade) }];
+    shadows.extend(edges(16.));
+    e.bg(linear_gradient(180., linear_color_stop(c.glass, 0.), linear_color_stop(c.glass_low, 1.))).shadow(shadows)
+}
+
+/// How much of a dialog's own color covers what is below. The content there is faded to `BEHIND`,
+/// so mostly the background's colors show through and not its text.
+pub const DIALOG: f32 = 0.66;
+pub const BEHIND: f32 = 0.15;
+/// Menus and messages lie on content that is not faded.
+pub const POPUP: f32 = 0.86;
+
+/// Glass for dialogs, menus and messages, `cover` says how much it hides what is below.
+pub fn sheet<E: Styled>(e: E, rounding: f32, color: u32, cover: f32) -> E {
+    let c = p();
+    let e = e.border_1().border_color(c.line).rounded(r(rounding));
+    if c.flat {
+        return e.bg(rgb(color));
+    }
+    let mut shadows = vec![shadow(18., 50., -4., Rgba { a: (c.shade.a * 1.6).min(1.), ..c.shade })];
+    shadows.extend(edges(30.));
+    let (upper, lower) = (mix(color, 0xffffff, if c.dark { 0.05 } else { 0.4 }), color);
+    let fill = |color, a| Rgba { a, ..rgb(color) };
+    e.bg(linear_gradient(180., linear_color_stop(fill(upper, cover), 0.), linear_color_stop(fill(lower, cover), 1.))).shadow(shadows)
+}
+
+/// A drop of glass: buttons and switches.
+pub fn drop<E: Styled>(e: E) -> E {
+    if p().flat { e } else { e.shadow(edges(8.)) }
+}
+
 pub fn system_dark(window: &Window) -> bool {
     matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
 }
@@ -212,7 +290,7 @@ pub fn apply(s: &Settings, window: &mut Window, cx: &mut App) {
     NOW.set(Some(c));
     Theme::change(if c.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     Theme::update(cx, |t| {
-        t.radius = r(6.);
+        t.radius = r(14.);
         t.colors.background = rgb(c.bottom).into();
         t.colors.foreground = rgb(c.ink).into();
         t.colors.muted_foreground = rgb(c.muted).into();
@@ -375,10 +453,21 @@ mod tests {
 
     fn check(name: &str, c: Palette) {
         let chosen = mix(c.solid, c.accent, 0.14);
-        for on in [c.top, c.bottom, c.solid, c.popup, chosen] {
+        let lit = c.glow.map(|(color, a)| over(mix(c.top, color, a), c.glass));
+        for on in [c.top, c.bottom, c.solid, c.popup, chosen, lit[0], lit[1], lit[2]] {
             assert!(contrast(c.ink, on) >= 7., "{name}: tekst {:06x} na {on:06x}", c.ink);
             for color in [c.muted, c.link, c.danger, c.warn, c.info] {
                 assert!(contrast(color, on) >= 4.5, "{name}: {color:06x} na {on:06x}");
+            }
+        }
+        if !c.flat {
+            // Text of the content below shows through dialogs and menus.
+            let front = if c.dark { 0xffffff } else { 0 };
+            for below in [c.top, c.bottom, lit[0], lit[1], lit[2]] {
+                let dialog = mix(mix(below, front, BEHIND), c.solid, DIALOG);
+                let menu = mix(mix(below, front, 1.), c.popup, POPUP);
+                assert!(contrast(c.ink, dialog) >= 6. && contrast(c.muted, dialog) >= 3.5, "{name}: okno {dialog:06x}");
+                assert!(contrast(c.ink, menu) >= 5. && contrast(c.danger, menu) >= 3., "{name}: menu {menu:06x}");
             }
         }
         assert!(contrast(c.on_accent, c.accent) >= 4.5, "{name}: przycisk {:06x}", c.accent);

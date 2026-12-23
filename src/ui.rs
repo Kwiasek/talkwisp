@@ -4,6 +4,7 @@ mod look;
 mod files;
 mod identity;
 mod share;
+mod slider;
 mod menu;
 mod motion;
 mod panels;
@@ -23,7 +24,7 @@ use gpui::{
     StyledText, Subscription, Task, UnderlineStyle, Window, WindowControlArea,
 };
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
-use gpui_component::slider::{Slider, SliderEvent, SliderState};
+use gpui_component::slider::{SliderEvent, SliderState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::color_picker::ColorPickerState;
 
@@ -206,7 +207,7 @@ impl Render for Dragged {
 }
 
 fn panel() -> Div {
-    div().bg(p().glass).border_1().border_color(line()).rounded(r(22.))
+    look::glass(div(), 26.)
 }
 
 /// A soft patch of color in the background: the blurred shadow of a small element.
@@ -258,11 +259,11 @@ fn avatar_frame(size: f32, talking: bool) -> Div {
 }
 
 fn primary(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
-    div()
+    look::drop(div())
         .id(id)
         .px_5()
         .py(px(10.))
-        .rounded(r(12.))
+        .rounded(r(21.))
         .bg(rgb(p().accent))
         .text_color(rgb(p().on_accent))
         .font_weight(FontWeight::SEMIBOLD)
@@ -278,10 +279,10 @@ fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool
         .id(id)
         .px_3()
         .py(px(6.))
-        .rounded(r(10.))
+        .rounded(r(16.))
         .cursor_pointer()
         .text_color(rgb(if on { p().link } else { p().muted }))
-        .when(on, |d| d.bg(p().soft()))
+        .when(on, |d| look::drop(d.bg(p().soft())))
         .hover(|s| s.bg(hover()))
         .child(label.into())
 }
@@ -1057,12 +1058,8 @@ impl Talkwisp {
                         .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(tr!("Recent servers")))
                         .children(bookmarks.into_iter().take(6).enumerate().map(|(i, b)| {
                             let gone = b.address.clone();
-                            div()
+                            look::glass(div(), 20.)
                                 .id(("bookmark", i))
-                                .bg(p().glass)
-                                .border_1()
-                                .border_color(line())
-                                .rounded(r(16.))
                                 .px_4()
                                 .py_3()
                                 .flex()
@@ -1129,7 +1126,7 @@ impl Talkwisp {
             .pl(px(10. + 14. * c.depth as f32))
             .pr(px(10.))
             .py(px(6.))
-            .rounded(r(10.))
+            .rounded(r(14.))
             .cursor_pointer()
             .hover(|s| s.bg(hover()))
             .when(here, |d| d.bg(p().soft()).text_color(rgb(p().link)))
@@ -1257,7 +1254,7 @@ impl Talkwisp {
                         .pl(px(24. + 14. * ch.depth as f32))
                         .pr(px(10.))
                         .py(px(3.))
-                        .rounded(r(10.))
+                        .rounded(r(14.))
                         .cursor_pointer()
                         .hover(|s| s.bg(hover()))
                         .text_color(rgb(if talking { p().ink } else { p().muted }))
@@ -1285,7 +1282,7 @@ impl Talkwisp {
                     .mb_2()
                     .px(px(10.))
                     .py(px(5.))
-                    .rounded(r(10.))
+                    .rounded(r(14.))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -1301,12 +1298,13 @@ impl Talkwisp {
 
     fn people(&self, snap: &Snapshot, cx: &mut Cx) -> impl IntoElement {
         let here = self.me().map(|c| c.channel);
-        div().id("people").max_h(px(270.)).flex_none().overflow_y_scroll().child(
+        // The margin leaves room for the shadows of the cards.
+        div().id("people").max_h(px(294.)).m(px(-12.)).p(px(12.)).flex_none().overflow_y_scroll().child(
             div().flex().flex_wrap().gap_3().children(
                 snap.clients.iter().filter(|c| Some(c.channel) == here).map(|c| {
                     let talking = self.talking.contains(&c.id);
                     let id = c.id;
-                    let card = div()
+                    let card = look::glass(div(), 22.)
                         .id(("card", c.id as usize))
                         .relative()
                         .w(px(138.))
@@ -1317,10 +1315,7 @@ impl Talkwisp {
                         .flex_col()
                         .items_center()
                         .gap_2()
-                        .rounded(r(18.))
-                        .bg(p().glass)
-                        .border_1()
-                        .border_color(if talking { rgb(p().accent) } else { line() })
+                        .when(talking, |d| d.border_color(rgb(p().accent)))
                         .cursor_pointer()
                         .hover(|s| s.bg(hover()))
                         .child(
@@ -1448,7 +1443,7 @@ impl Talkwisp {
         bg: Rgba,
         over: Rgba,
     ) -> Stateful<Div> {
-        div()
+        look::drop(div())
             .id(id)
             .relative()
             .size(px(size))
@@ -1533,7 +1528,7 @@ impl Talkwisp {
                     .justify_end()
                     .gap_3()
                     .child(icon("vol", rgb(p().muted), 20.))
-                    .child(div().w(px(130.)).child(Slider::new(&self.volume)))
+                    .child(div().w(px(130.)).child(slider::slider(&self.volume)))
                     .child(self.settings_button(cx)),
             )
     }
@@ -1573,13 +1568,13 @@ impl Talkwisp {
                 .id(("look", i))
                 .px_3()
                 .py(px(6.))
-                .rounded(r(10.))
+                .rounded(r(16.))
                 .cursor_pointer()
                 .flex()
                 .items_center()
                 .gap_2()
                 .text_color(rgb(if s.look == look { p().link } else { p().muted }))
-                .when(s.look == look, |d| d.bg(p().soft()))
+                .when(s.look == look, |d| look::drop(d.bg(p().soft())))
                 .hover(|s| s.bg(hover()))
                 .child(dot)
                 .child(crate::i18n::tr(label))
@@ -1596,7 +1591,7 @@ impl Talkwisp {
                     .items_center()
                     .gap_3()
                     .child(div().w(px(80.)).flex_none().child(label))
-                    .child(div().flex_1().child(Slider::new(slider)))
+                    .child(div().flex_1().child(slider::slider(slider)))
             };
             div()
                 .p_3()
@@ -1745,7 +1740,7 @@ impl Talkwisp {
         let level = if db == 0. { 0. } else { ((db + 80.) / 80.).clamp(0., 1.) };
         let heading = |t: &'static str| div().pt_2().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(t);
         let slider = |label: String, state: &Entity<SliderState>| {
-            div().flex().flex_col().gap_2().text_color(rgb(p().muted)).child(label).child(Slider::new(state))
+            div().flex().flex_col().gap_2().text_color(rgb(p().muted)).child(label).child(slider::slider(state))
         };
         let modes = [
             (VoiceMode::Activation, tr!("Voice activation")),
@@ -1902,24 +1897,20 @@ impl Talkwisp {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(rgba(0x00000099))
+                .bg(rgba(if p().flat { 0x00000099 } else if p().dark { 0x00000038 } else { 0x0000001c }))
                 .flex()
                 .items_center()
                 .justify_center()
                 .py_8()
                 .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
                 .child(
-                    div()
+                    look::sheet(div(), 28., p().solid, look::DIALOG)
                         .id("modal")
                         .occlude()
                         .w(px(480.))
                         .max_h_full()
                         .overflow_y_scroll()
                         .p_6()
-                        .rounded(r(22.))
-                        .border_1()
-                        .border_color(line())
-                        .bg(rgb(p().solid))
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(body)
                         .relative()
@@ -1933,6 +1924,7 @@ impl Render for Talkwisp {
     fn render(&mut self, window: &mut Window, cx: &mut Cx) -> impl IntoElement {
         let connected = matches!(self.state, State::Online | State::Reconnecting);
         let snap = if connected { self.snap.clone() } else { None };
+        let behind = if p().flat || matches!(self.modal, Modal::None) { 1. } else { look::BEHIND };
         div()
             .size_full()
             .relative()
@@ -1947,13 +1939,16 @@ impl Render for Talkwisp {
             .font_family(FONT)
             .capture_key_down(cx.listener(Self::on_key))
             .when(!p().flat, |d| {
-                let [(a, x), (b, y)] = p().glow;
-                d.child(glow(a, x).top(px(-60.)).right(px(160.))).child(glow(b, y).bottom(px(-40.)).left(px(-20.)))
+                let [(a, x), (b, y), (c, z)] = p().glow;
+                d.child(glow(a, x).top(px(-40.)).right(px(180.)))
+                    .child(glow(b, y).bottom(px(-30.)).left(px(40.)))
+                    .child(glow(c, z).top(relative(0.55)).right(px(-40.)))
             })
             .child(
                 div()
                     .absolute()
                     .inset_0()
+                    .opacity(behind)
                     .flex()
                     .flex_col()
                     .map(|d| if Self::own_titlebar(window) { d.child(self.titlebar()) } else { d.child(div().h(px(16.)).flex_none()) })
@@ -2018,19 +2013,16 @@ impl Render for Talkwisp {
                             .child(div().flex_none().pb_5().flex().justify_center().child(self.settings_button(cx))),
                     }),
             )
-            .children(self.screen_view(cx).filter(|_| self.share.wide))
+            .children(self.screen_view(cx).filter(|_| self.share.wide).map(|s| div().absolute().inset_0().opacity(behind).child(s)))
             .children(self.modal_view(window, cx))
             .children(self.menu_view(cx))
             .child(
                 div().absolute().top(px(48.)).right(px(24.)).w(px(340.)).flex().flex_col().gap_2().children(
                     self.toasts.iter().map(|(id, t)| {
-                        let toast = div()
+                        let toast = look::sheet(div(), 18., p().toast, look::POPUP)
                             .relative()
                             .px_4()
                             .py_3()
-                            .rounded(r(14.))
-                            .bg(rgb(p().toast))
-                            .border_1()
                             .border_color(p().danger_soft(0x66))
                             .child(t.clone());
                         motion::appear(("toast", *id), -14., toast)

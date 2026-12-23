@@ -166,7 +166,7 @@ impl Talkwisp {
                             .id(("item", i))
                             .px_3()
                             .py(px(6.))
-                            .rounded(r(8.))
+                            .rounded(r(13.))
                             .cursor_pointer()
                             .text_color(rgb(if danger { p().danger } else { p().ink }))
                             .hover(move |s| s.bg(if danger { p().danger_soft(0x26) } else { hover() }))
@@ -194,16 +194,11 @@ impl Talkwisp {
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| close(this, cx)))
                 .child(
                     anchored().position(at).snap_to_window_with_margin(px(8.)).child(
-                        div()
+                        super::look::sheet(div(), 18., p().popup, super::look::POPUP)
                             .id("menu")
                             .occlude()
                             .w(px(220.))
                             .p_1()
-                            .rounded(r(14.))
-                            .border_1()
-                            .border_color(line())
-                            .bg(rgb(p().popup))
-                            .shadow_lg()
                             .children(rows)
                             .relative()
                             .map(|d| super::motion::appear("menu-in", -6., d)),

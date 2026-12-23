@@ -7738,7 +7738,7 @@ checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 
 [[package]]
 name = "talkwisp"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "audiopus",
@@ -7748,6 +7748,7 @@ dependencies = [
  "flate2",
  "futures",
  "gpui",
+ "gpui-base",
  "gpui-component",
  "gpui_platform",
  "image",
