@@ -69,6 +69,9 @@ impl Talkwisp {
     /// Files with a name that is already taken wait for the user's decision.
     fn send_files(&mut self, paths: Vec<PathBuf>, cx: &mut Cx) {
         let Modal::Files { channel, folder } = &self.modal else { return };
+        if !self.channel_can(*channel).upload {
+            return self.toast(tr!("You may not send files to this channel").into(), cx);
+        }
         let taken = |p: &PathBuf| {
             let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase());
             matches!(&self.files.list, Some(Ok(l)) if l.iter().any(|f| Some(f.name.to_lowercase()) == name))
@@ -115,6 +118,8 @@ impl Talkwisp {
     fn file_row(&self, i: usize, f: &FileView, channel: u64, folder: &str, cx: &mut Cx) -> impl IntoElement {
         let path = transfers::join(folder, &f.name);
         let sure = self.files.delete.as_ref() == Some(&f.name);
+        let can = self.channel_can(channel);
+        let opens = f.folder || can.download;
         let (name, dir) = (f.name.clone(), folder.to_string());
         let open = {
             let (path, name, is_folder) = (path, f.name.clone(), f.folder);
@@ -142,13 +147,11 @@ impl Talkwisp {
                     .px_2()
                     .py(px(5.))
                     .rounded(r(10.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(hover()))
+                    .when(opens, |d| d.cursor_pointer().hover(|s| s.bg(hover())).on_click(open))
                     .child(icon(if f.folder { "folder" } else { "file" }, rgb(if f.folder { p().accent } else { p().muted }), 20.))
-                    .child(div().flex_1().min_w_0().child(div().truncate().child(f.name.clone())).child(small(about)))
-                    .on_click(open),
+                    .child(div().flex_1().min_w_0().child(div().truncate().child(f.name.clone())).child(small(about))),
             )
-            .child(
+            .children(can.delete_file.then(|| {
                 button(("delete-file", i), if sure { tr!("Are you sure?") } else { tr!("Delete") }, sure).flex_none().on_click(cx.listener(
                     move |this, _, _, cx| {
                         if this.files.delete.take().as_ref() == Some(&name) {
@@ -158,16 +161,18 @@ impl Talkwisp {
                         }
                         cx.notify();
                     },
-                )),
-            )
+                ))
+            }))
     }
 
     pub(super) fn files_view(&self, channel: u64, folder: &str, cx: &mut Cx) -> AnyElement {
         let name = self.channel(channel).map(|c| c.name.clone()).unwrap_or_default();
+        let can = self.channel_can(channel);
         let note = |t: String| div().text_color(rgb(p().muted)).child(t).into_any_element();
         let list = match &self.files.list {
             None => note(tr!("Waiting for the list from the server…").into()),
             Some(Err(e)) => note(e.clone()),
+            Some(Ok(l)) if l.is_empty() && !can.upload => note(tr!("This folder is empty.").into()),
             Some(Ok(l)) if l.is_empty() => note(tr!("This folder is empty. Drop files here to send them.").into()),
             Some(Ok(l)) => div()
                 .flex()
@@ -224,7 +229,7 @@ impl Talkwisp {
             .children((!self.files.transfers.is_empty()).then(|| {
                 div().flex().flex_col().gap_2().children(self.files.transfers.iter().map(|t| self.transfer_row(t, cx)))
             }))
-            .child(
+            .children(can.new_folder.then(|| {
                 row()
                     .items_center()
                     .child(div().flex_1().min_w(px(140.)).child(Input::new(&self.f_name)))
@@ -235,9 +240,9 @@ impl Talkwisp {
                         }
                         this.f_name.update(cx, |i, cx| i.set_value("", w, cx));
                         this.core.file(FileCmd::NewFolder { channel, folder: at.clone(), name });
-                    }))),
-            )
-            .child(primary("send-files", tr!("Send files…")).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))))
+                    })))
+            }))
+            .when(can.upload, |d| d.child(primary("send-files", tr!("Send files…")).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))))
             .into_any_element()
     }
 

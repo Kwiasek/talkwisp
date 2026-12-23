@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::rights::Rights;
 use tsclientlib::{
     data, ChannelPermissionHint, ChannelType, ClientPermissionHint, ClientType, Codec, GroupType,
     MaxClients,
@@ -47,6 +48,18 @@ pub struct ChannelView {
 pub struct ChannelCan {
     pub modify: bool,
     pub delete: bool,
+    pub perms: bool,
+    pub browse: bool,
+    pub download: bool,
+    pub upload: bool,
+    pub delete_file: bool,
+    pub new_folder: bool,
+}
+
+impl ChannelCan {
+    pub fn all(yes: bool) -> Self {
+        Self { modify: yes, delete: yes, perms: yes, browse: yes, download: yes, upload: yes, delete_file: yes, new_folder: yes }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -56,6 +69,8 @@ pub struct ClientCan {
     pub ban: bool,
     pub shift: bool,
     pub poke: bool,
+    pub write: bool,
+    pub whisper: bool,
 }
 
 /// Icon next to a nickname, with its caption.
@@ -70,6 +85,9 @@ pub struct Group {
     pub id: u64,
     pub name: String,
     pub icon: u32,
+    /// The power needed to give this group to someone and to take it away.
+    pub to_add: i32,
+    pub to_remove: i32,
 }
 
 #[derive(Clone, Debug)]
@@ -115,13 +133,14 @@ pub struct Snapshot {
     pub server_groups: Vec<Group>,
     pub channel_groups: Vec<Group>,
     pub own: u16,
+    pub rights: Rights,
     pub channels: Vec<ChannelView>,
     pub clients: Vec<ClientView>,
 }
 
 impl Default for ClientCan {
     fn default() -> Self {
-        Self { kick_server: true, kick_channel: true, ban: true, shift: true, poke: true }
+        Self { kick_server: true, kick_channel: true, ban: true, shift: true, poke: true, write: true, whisper: true }
     }
 }
 
@@ -237,12 +256,24 @@ fn client_view(con: &data::Connection, c: &data::Client) -> ClientView {
     groups.sort_by_key(|g| (g.sort_id, g.id.0));
     let server_groups: Vec<Group> = groups
         .into_iter()
-        .map(|g| Group { id: g.id.0, name: g.name.clone(), icon: g.icon.0 })
+        .map(|g| Group {
+                id: g.id.0,
+                name: g.name.clone(),
+                icon: g.icon.0,
+                to_add: g.needed_member_add_power,
+                to_remove: g.needed_member_remove_power.unwrap_or(g.needed_member_add_power),
+            })
         .collect();
     let channel_group = con
         .channel_groups
         .get(&c.channel_group)
-        .map(|g| Group { id: g.id.0, name: g.name.clone(), icon: g.icon.0 });
+        .map(|g| Group {
+                id: g.id.0,
+                name: g.name.clone(),
+                icon: g.icon.0,
+                to_add: g.needed_member_add_power,
+                to_remove: g.needed_member_remove_power.unwrap_or(g.needed_member_add_power),
+            });
     let badges = channel_group
         .iter()
         .chain(&server_groups)
@@ -272,6 +303,8 @@ fn client_view(con: &data::Connection, c: &data::Client) -> ClientView {
             ban: h.contains(ClientPermissionHint::BAN),
             shift: h.contains(ClientPermissionHint::MOVE_CLIENT),
             poke: h.contains(ClientPermissionHint::POKE),
+            write: h.contains(ClientPermissionHint::PRIVATE_MESSAGE),
+            whisper: h.contains(ClientPermissionHint::WHISPER),
         }),
         details: c.optional_data.as_ref().map(|d| Details {
             // The build number in brackets tells people nothing.
@@ -313,7 +346,13 @@ pub fn snapshot(con: &data::Connection) -> Snapshot {
                     _ => None,
                 },
                 talk_power: c.needed_talk_power.unwrap_or(0),
-                can: c.permission_hints.map_or(ChannelCan { modify: true, delete: true }, |h| ChannelCan {
+                can: c.permission_hints.map_or(ChannelCan::all(true), |h| ChannelCan {
+                    perms: h.contains(ChannelPermissionHint::MODIFY_PERMISSIONS),
+                    browse: h.contains(ChannelPermissionHint::FILE_BROWSE),
+                    download: h.contains(ChannelPermissionHint::FILE_DOWNLOAD),
+                    upload: h.contains(ChannelPermissionHint::FILE_UPLOAD),
+                    delete_file: h.contains(ChannelPermissionHint::FILE_DELETE),
+                    new_folder: h.contains(ChannelPermissionHint::FILE_DIRECTORY_CREATE),
                     modify: h.contains(ChannelPermissionHint::MODIFY),
                     delete: h.intersects(ChannelPermissionHint::DELETE | ChannelPermissionHint::FORCE_DELETE),
                 }),
@@ -353,13 +392,26 @@ pub fn snapshot(con: &data::Connection) -> Snapshot {
         version: con.server.version.split(" [").next().unwrap_or_default().to_string(),
         server_groups: server_groups
             .into_iter()
-            .map(|g| Group { id: g.id.0, name: g.name.clone(), icon: g.icon.0 })
+            .map(|g| Group {
+                id: g.id.0,
+                name: g.name.clone(),
+                icon: g.icon.0,
+                to_add: g.needed_member_add_power,
+                to_remove: g.needed_member_remove_power.unwrap_or(g.needed_member_add_power),
+            })
             .collect(),
         channel_groups: channel_groups
             .into_iter()
-            .map(|g| Group { id: g.id.0, name: g.name.clone(), icon: g.icon.0 })
+            .map(|g| Group {
+                id: g.id.0,
+                name: g.name.clone(),
+                icon: g.icon.0,
+                to_add: g.needed_member_add_power,
+                to_remove: g.needed_member_remove_power.unwrap_or(g.needed_member_add_power),
+            })
             .collect(),
         own: con.own_client.0,
+        rights: Rights::all(),
         channels,
         clients,
     }

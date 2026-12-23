@@ -299,5 +299,10 @@
   "Echo cancellation on": "Приглушення луни увімкнено",
   "Echo cancellation off": "Приглушення луни вимкнено",
   "Hear whispers": "Чути шепіт",
-  "Ignore whispers": "Ігнорувати шепіт"
+  "Ignore whispers": "Ігнорувати шепіт",
+  "Actions": "Дії",
+  "Only what I am allowed to do": "Лише те, що мені дозволено",
+  "Show everything": "Показувати все",
+  "You may not send files to this channel": "Ви не можете надсилати файли в цей канал",
+  "This folder is empty.": "Ця папка порожня."
 }

@@ -211,7 +211,9 @@ impl Talkwisp {
         self.fill(&self.f_value.clone(), get(|c| c.talk_power.to_string()), window, cx);
         let text = get(|c| c.description.clone().unwrap_or_default());
         self.f_text.update(cx, |i, cx| i.set_value(text, window, cx));
-        self.kind = c.as_ref().map_or(ChannelType::Temporary, |c| c.kind);
+        let rights = self.rights();
+        let first = KINDS.into_iter().map(|k| k.1).find(|k| rights.create(*k));
+        self.kind = c.as_ref().map(|c| c.kind).or(first).unwrap_or(ChannelType::Temporary);
         self.drop_password = false;
         self.modal = Modal::EditChannel { id, parent, described };
         cx.notify();
@@ -352,8 +354,10 @@ impl Talkwisp {
     fn groups_editor(&self, c: &ClientView, own: bool, cx: &mut Cx) -> Div {
         let Some(s) = self.snap.clone() else { return div() };
         let id = c.id;
-        let server = s.server_groups.iter().enumerate().map(|(i, g)| {
-            let on = c.server_groups.iter().any(|x| x.id == g.id);
+        let rights = self.rights();
+        let has = |g: &Group| c.server_groups.iter().any(|x| x.id == g.id);
+        let server: Vec<_> = s.server_groups.iter().filter(|g| rights.server_group(g, has(g), own)).enumerate().map(|(i, g)| {
+            let on = has(g);
             let (group, name) = (g.id, g.name.clone());
             chip(("sgroup", i), g.name.clone(), on).on_click(cx.listener(move |this, _, _, cx| {
                 let admin = Admin::ServerGroup { id, group, on: !on };
@@ -364,19 +368,21 @@ impl Talkwisp {
                     this.admin(admin);
                 }
             }))
-        });
-        let channel = s.channel_groups.iter().enumerate().map(|(i, g)| {
+        }).collect();
+        let channel: Vec<_> = s.channel_groups.iter().filter(|g| rights.set_channel_group(g, own)).enumerate().map(|(i, g)| {
             let group = g.id;
             let on = c.channel_group.as_ref().is_some_and(|x| x.id == g.id);
             chip(("cgroup", i), g.name.clone(), on)
                 .on_click(cx.listener(move |this, _, _, _| this.admin(Admin::ChannelGroup { id, group })))
-        });
+        }).collect();
         column()
             .gap_2()
-            .child(div().text_color(rgb(p().muted)).child(tr!("Server groups (click to add or remove)")))
-            .child(row().children(server))
-            .child(div().text_color(rgb(p().muted)).child(tr!("Group in this channel")))
-            .child(row().children(channel))
+            .when(!server.is_empty(), |d| {
+                d.child(div().text_color(rgb(p().muted)).child(tr!("Server groups (click to add or remove)"))).child(row().children(server))
+            })
+            .when(!channel.is_empty(), |d| {
+                d.child(div().text_color(rgb(p().muted)).child(tr!("Group in this channel"))).child(row().children(channel))
+            })
     }
 
     fn move_list(&self, id: u16, cx: &mut Cx) -> impl IntoElement {
@@ -405,6 +411,7 @@ impl Talkwisp {
                 .into_any_element();
         };
         let own = self.snap.as_ref().is_some_and(|s| s.own == id);
+        let (can, rights) = (self.can(&c), self.rights());
         let v = self.user_volumes.get(&id).copied().unwrap_or(1.);
         let act = |key: &'static str, act: Act, danger: bool, cx: &mut Cx| {
             let name = c.name.clone();
@@ -458,15 +465,17 @@ impl Talkwisp {
         if own {
             view = view.child(
                 row()
-                    .child(button("pick", tr!("Change avatar"), false).on_click(cx.listener(|this, _, _, cx| this.pick_avatar(cx))))
+                    .when(rights.avatar, |d| {
+                        d.child(button("pick", tr!("Change avatar"), false).on_click(cx.listener(|this, _, _, cx| this.pick_avatar(cx))))
+                    })
                     .when(!c.avatar.is_empty(), |d| {
                         d.child(
                             button("unpick", tr!("Remove avatar"), false)
                                 .on_click(cx.listener(|this, _, _, _| this.core.send(Cmd::Avatar(None)))),
                         )
                     })
-                    .child(act("describe", Act::Describe, false, cx))
-                    .child(toggle("groups", tr!("Groups"), Sub::Groups, cx)),
+                    .when(rights.describe_self, |d| d.child(act("describe", Act::Describe, false, cx)))
+                    .when(self.any_group(&c), |d| d.child(toggle("groups", tr!("Groups"), Sub::Groups, cx))),
             );
         } else {
             let granted = c.talk_granted;
@@ -475,24 +484,31 @@ impl Talkwisp {
                 .child(div().text_color(rgb(p().muted)).child(format!("{:.0}%", v * 100.)))
                 .child(
                     row()
-                        .child(primary("write", tr!("Send a message")).on_click(cx.listener(move |this, _, window, cx| {
-                            this.write_to(id, name.clone(), window, cx)
-                        })))
-                        .when(c.can.poke, |d| d.child(act("poke", Act::Poke, false, cx))),
+                        .when(can.write, |d| {
+                            d.child(primary("write", tr!("Send a message")).on_click(cx.listener(move |this, _, window, cx| {
+                                this.write_to(id, name.clone(), window, cx)
+                            })))
+                        })
+                        .when(can.poke, |d| d.child(act("poke", Act::Poke, false, cx))),
                 )
-                .child(heading(tr!("Manage")))
+                .when(
+                    can.shift || can.kick_channel || can.kick_server || can.ban || rights.describe || rights.talker || self.any_group(&c),
+                    |d| d.child(heading(tr!("Manage"))),
+                )
                 .child(
                     row()
-                        .when(c.can.shift, |d| d.child(toggle("move-to", tr!("Move"), Sub::Move, cx)))
-                        .child(toggle("groups", tr!("Groups"), Sub::Groups, cx))
-                        .child(act("describe", Act::Describe, false, cx))
-                        .child(
-                            button("talk", if granted { tr!("Revoke talk power") } else { tr!("Grant talk power") }, false)
-                                .on_click(cx.listener(move |this, _, _, _| this.admin(Admin::TalkPower { id, on: !granted }))),
-                        )
-                        .when(c.can.kick_channel, |d| d.child(act("kick-c", Act::KickChannel, true, cx)))
-                        .when(c.can.kick_server, |d| d.child(act("kick-s", Act::KickServer, true, cx)))
-                        .when(c.can.ban, |d| d.child(act("ban", Act::Ban, true, cx))),
+                        .when(can.shift, |d| d.child(toggle("move-to", tr!("Move"), Sub::Move, cx)))
+                        .when(self.any_group(&c), |d| d.child(toggle("groups", tr!("Groups"), Sub::Groups, cx)))
+                        .when(rights.describe, |d| d.child(act("describe", Act::Describe, false, cx)))
+                        .when(rights.talker, |d| {
+                            d.child(
+                                button("talk", if granted { tr!("Revoke talk power") } else { tr!("Grant talk power") }, false)
+                                    .on_click(cx.listener(move |this, _, _, _| this.admin(Admin::TalkPower { id, on: !granted }))),
+                            )
+                        })
+                        .when(can.kick_channel, |d| d.child(act("kick-c", Act::KickChannel, true, cx)))
+                        .when(can.kick_server, |d| d.child(act("kick-s", Act::KickServer, true, cx)))
+                        .when(can.ban, |d| d.child(act("ban", Act::Ban, true, cx))),
                 );
         }
         match self.sub {
@@ -512,6 +528,7 @@ impl Talkwisp {
         };
         let people = self.snap.iter().flat_map(|s| &s.clients).filter(|x| x.channel == id).count();
         let limit = c.max_clients.map_or(tr!("no limit").into(), |n| trf!("limit {number}", number = n));
+        let (can, rights) = (self.channel_can(id), self.rights());
         let (name, locked) = (c.name.clone(), c.locked);
         let description = match &c.description {
             Some(d) if !d.trim().is_empty() => self.rich("description", d).into_any_element(),
@@ -541,17 +558,23 @@ impl Talkwisp {
                         this.close_modal(cx);
                         this.join(id, name.clone(), locked, w, cx);
                     })))
-                    .child(button("files", tr!("Files"), false).on_click(cx.listener(move |this, _, w, cx| this.open_files(id, "/".into(), w, cx))))
-                    .child(button("perms", tr!("Permissions"), false).on_click(cx.listener(move |this, _, w, cx| this.open_perms(id, w, cx)))),
+                    .when(can.browse, |d| {
+                        d.child(button("files", tr!("Files"), false).on_click(cx.listener(move |this, _, w, cx| this.open_files(id, "/".into(), w, cx))))
+                    })
+                    .when(rights.see_perms, |d| {
+                        d.child(button("perms", tr!("Permissions"), false).on_click(cx.listener(move |this, _, w, cx| this.open_perms(id, w, cx))))
+                    }),
             )
-            .child(heading(tr!("Manage")))
+            .when(can.modify || can.delete || rights.create_sub(), |d| d.child(heading(tr!("Manage"))))
             .child(
                 row()
-                    .when(c.can.modify, |d| {
+                    .when(can.modify, |d| {
                         d.child(button("edit", tr!("Edit"), false).on_click(cx.listener(move |this, _, w, cx| this.open_edit(Some(id), 0, w, cx))))
                     })
-                    .child(button("sub", tr!("Add subchannel"), false).on_click(cx.listener(move |this, _, w, cx| this.open_edit(None, id, w, cx))))
-                    .when(c.can.delete, |d| {
+                    .when(rights.create_sub(), |d| {
+                        d.child(button("sub", tr!("Add subchannel"), false).on_click(cx.listener(move |this, _, w, cx| this.open_edit(None, id, w, cx))))
+                    })
+                    .when(can.delete, |d| {
                         d.child(button("delete", tr!("Delete channel"), true).on_click(cx.listener(move |this, _, _, cx| this.confirm_delete(id, cx))))
                     }),
             )
@@ -575,27 +598,34 @@ impl Talkwisp {
     }
 
     fn edit_view(&self, id: Option<u64>, described: bool, cx: &mut Cx) -> AnyElement {
-        let locked = id.and_then(|id| self.channel(id)).is_some_and(|c| c.locked);
+        let current = id.and_then(|id| self.channel(id));
+        let locked = current.is_some_and(|c| c.locked);
+        let (rights, kind) = (self.rights(), current.map(|c| c.kind));
+        let allowed = move |k: ChannelType| match kind {
+            Some(now) => k == now || rights.change_to(k),
+            None => rights.create(k),
+        };
+        let can = if id.is_some() { rights.edit } else { rights.fill };
         let label = if id.is_some() { tr!("New password (empty: no change)") } else { tr!("Password (optional)") };
         column()
             .child(title(if id.is_some() { tr!("Edit channel") } else { tr!("New channel") }))
-            .child(field(tr!("Name"), Input::new(&self.f_name)))
-            .child(field(tr!("Topic"), Input::new(&self.f_topic)))
-            .child(if described {
+            .when(can.name, |d| d.child(field(tr!("Name"), Input::new(&self.f_name))))
+            .when(can.topic, |d| d.child(field(tr!("Topic"), Input::new(&self.f_topic))))
+            .children(can.description.then(|| if described {
                 field(tr!("Description (BBCode works)"), Textarea::new(&self.f_text).h(px(120.)))
             } else {
                 div().text_color(rgb(p().muted)).child(tr!("Waiting for the description from the server. If it does not arrive, it stays unchanged."))
-            })
-            .child(row().children(KINDS.into_iter().enumerate().map(|(i, (label, k))| {
+            }))
+            .child(row().children(KINDS.into_iter().enumerate().filter(|x| allowed(x.1 .1)).map(|(i, (label, k))| {
                 let label = crate::i18n::tr(label);
                 chip(("kind", i), label, self.kind == k).on_click(cx.listener(move |this, _, _, cx| {
                     this.kind = k;
                     cx.notify();
                 }))
             })))
-            .child(field(tr!("User limit (empty: no limit)"), Input::new(&self.f_max)))
-            .when(id.is_some(), |d| d.child(field(tr!("Talk power needed to speak"), Input::new(&self.f_value))))
-            .child(self.password_field(label, locked, cx))
+            .when(can.limit, |d| d.child(field(tr!("User limit (empty: no limit)"), Input::new(&self.f_max))))
+            .when(can.talk_power, |d| d.child(field(tr!("Talk power needed to speak"), Input::new(&self.f_value))))
+            .when(can.password, |d| d.child(self.password_field(label, locked, cx)))
             .child(
                 primary("save", if id.is_some() { tr!("Save") } else { tr!("Create channel") })
                     .on_click(cx.listener(|this, _, _, cx| this.save_channel(cx))),
@@ -604,6 +634,7 @@ impl Talkwisp {
     }
 
     fn perms_view(&self, id: u64, cx: &mut Cx) -> AnyElement {
+        let edit_allowed = self.channel_can(id).perms;
         let name = self.channel(id).map(|c| c.name.clone()).unwrap_or_default();
         let list = self.perms.as_ref().filter(|p| p.0 == id).map(|p| p.1.clone());
         let missing: Vec<_> = perms::COMMON
@@ -651,18 +682,20 @@ impl Talkwisp {
                                     this.fill(&this.f_value.clone(), value.to_string(), w, cx);
                                 })),
                         )
-                        .child(
-                            div()
-                                .id(("unperm", i))
-                                .p_1()
-                                .rounded_full()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(hover()))
-                                .child(icon("x", rgb(look::p().muted), 16.))
-                                .on_click(cx.listener(move |this, _, _, _| {
-                                    this.admin(Admin::ChannelPerm { channel: id, name: gone.clone(), value: None })
-                                })),
-                        )
+                        .when(edit_allowed, |d| {
+                            d.child(
+                                div()
+                                    .id(("unperm", i))
+                                    .p_1()
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(hover()))
+                                    .child(icon("x", rgb(look::p().muted), 16.))
+                                    .on_click(cx.listener(move |this, _, _, _| {
+                                        this.admin(Admin::ChannelPerm { channel: id, name: gone.clone(), value: None })
+                                    })),
+                            )
+                        })
                         .into_any_element()
                 })
                 .collect()
@@ -676,13 +709,17 @@ impl Talkwisp {
                 }
                 Some(l) => div().flex().flex_col().children(rows(l, cx)),
             })
-            .child(heading(tr!("Add or change")))
-            .child(row().gap_1().children(missing))
-            .child(field(tr!("Permission name"), Input::new(&self.f_name)))
-            .child(field(tr!("Value"), Input::new(&self.f_value)))
+            .when(edit_allowed, |d| {
+                d.child(heading(tr!("Add or change")))
+                    .child(row().gap_1().children(missing))
+                    .child(field(tr!("Permission name"), Input::new(&self.f_name)))
+                    .child(field(tr!("Value"), Input::new(&self.f_value)))
+            })
             .child(
                 row()
-                    .child(primary("save-perm", tr!("Save permission")).on_click(cx.listener(move |this, _, w, cx| this.save_perm(id, w, cx))))
+                    .when(edit_allowed, |d| {
+                        d.child(primary("save-perm", tr!("Save permission")).on_click(cx.listener(move |this, _, w, cx| this.save_perm(id, w, cx))))
+                    })
                     .child(button("back", tr!("Back to the channel"), false).on_click(cx.listener(move |this, _, _, cx| this.open_channel(id, cx)))),
             )
             .into_any_element()
@@ -690,17 +727,22 @@ impl Talkwisp {
 
     fn server_view(&self, cx: &mut Cx) -> AnyElement {
         let Some(s) = self.snap.clone() else { return div().into_any_element() };
+        let rights = self.rights();
         column()
             .child(title(s.server.clone()))
             .child(
                 column()
                     .gap_1()
-                    .child(fact(tr!("People"), format!("{} z {}", s.clients.len(), s.max_clients)))
+                    .child(fact(tr!("People"), trf!("{done} of {total}", done = s.clients.len(), total = s.max_clients)))
                     .child(fact(tr!("Server version"), s.version.clone())),
             )
-            .child(row().child(
-                button("new-channel", tr!("New channel"), false).on_click(cx.listener(|this, _, w, cx| this.open_edit(None, 0, w, cx))),
-            ).child(button("bans", tr!("Ban list"), false).on_click(cx.listener(|this, _, _, cx| this.open_bans(cx)))))
+            .child(
+                row()
+                    .when(rights.create_any(), |d| {
+                        d.child(button("new-channel", tr!("New channel"), false).on_click(cx.listener(|this, _, w, cx| this.open_edit(None, 0, w, cx))))
+                    })
+                    .when(rights.bans, |d| d.child(button("bans", tr!("Ban list"), false).on_click(cx.listener(|this, _, _, cx| this.open_bans(cx))))),
+            )
             .child(heading(tr!("Privilege key")))
             .child(Input::new(&self.f_key))
             .child(row().child(button("use-key", tr!("Use key"), false).on_click(cx.listener(|this, _, w, cx| {
@@ -710,12 +752,12 @@ impl Talkwisp {
                     this.fill(&this.f_key.clone(), String::new(), w, cx);
                 }
             }))))
-            .child(heading(tr!("Server settings")))
-            .child(field(tr!("Name"), Input::new(&self.f_name)))
-            .child(field(tr!("Welcome message"), Textarea::new(&self.f_text).h(px(90.))))
-            .child(field(tr!("User limit"), Input::new(&self.f_max)))
-            .child(self.password_field(tr!("New password (empty: no change)"), true, cx))
-            .child(primary("save-server", tr!("Save")).on_click(cx.listener(|this, _, _, cx| this.save_server(cx))))
+            .when(rights.server(), |d| d.child(heading(tr!("Server settings"))))
+            .when(rights.server_name, |d| d.child(field(tr!("Name"), Input::new(&self.f_name))))
+            .when(rights.server_welcome, |d| d.child(field(tr!("Welcome message"), Textarea::new(&self.f_text).h(px(90.)))))
+            .when(rights.server_limit, |d| d.child(field(tr!("User limit"), Input::new(&self.f_max))))
+            .when(rights.server_password, |d| d.child(self.password_field(tr!("New password (empty: no change)"), true, cx)))
+            .when(rights.server(), |d| d.child(primary("save-server", tr!("Save")).on_click(cx.listener(|this, _, _, cx| this.save_server(cx)))))
             .into_any_element()
     }
 
@@ -737,6 +779,8 @@ impl Talkwisp {
                 .gap_2()
                 .children(l.into_iter().enumerate().map(|(i, b)| {
                     let first = b.ids.first().copied();
+                    let mine = self.me().is_some_and(|m| m.name == b.by);
+                    let removable = self.rights().unban || (mine && self.rights().unban_own);
                     let sure = first.is_some() && self.unban == first;
                     let small = |t: String| div().text_size(px(12.)).text_color(rgb(p().muted)).child(t);
                     let by = if b.by.is_empty() { String::new() } else { trf!(", set by {name}", name = b.by) };
@@ -757,7 +801,7 @@ impl Talkwisp {
                                 .child(small(trf!("Ban: {time}{by}", time = b.until, by)))
                                 .when(!b.ips.is_empty(), |d| d.child(small(format!("IP: {}", b.ips.join(", "))))),
                         )
-                        .child(
+                        .children(removable.then(|| {
                             button(("unban", i), if sure { tr!("Are you sure?") } else { tr!("Remove") }, sure).flex_none().on_click(
                                 cx.listener(move |this, _, _, cx| {
                                     if sure {
@@ -768,8 +812,8 @@ impl Talkwisp {
                                     }
                                     cx.notify();
                                 }),
-                            ),
-                        )
+                            )
+                        }))
                 }))
                 .into_any_element(),
         };
@@ -846,6 +890,18 @@ impl Talkwisp {
 
     #[cfg(feature = "demo")]
     pub(super) fn demo_view(&mut self, view: &str, window: &mut Window, cx: &mut Cx) {
+        // "guest-…" shows a view for a person without any rights.
+        let view = match view.strip_prefix("guest-") {
+            Some(rest) => {
+                if let Some(s) = self.snap.as_mut().map(Arc::make_mut) {
+                    s.rights = Rights::none();
+                    // The server gives such hints when a channel needs no power.
+                    s.channels.iter_mut().for_each(|c| c.can = ChannelCan::all(true));
+                }
+                rest
+            }
+            None => view,
+        };
         match view {
             "settings" => self.open_settings(cx),
             "me" => self.open_profile(1, window, cx),

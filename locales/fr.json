@@ -299,5 +299,10 @@
   "Echo cancellation on": "Annulation d’écho activée",
   "Echo cancellation off": "Annulation d’écho désactivée",
   "Hear whispers": "Entendre les chuchotements",
-  "Ignore whispers": "Ignorer les chuchotements"
+  "Ignore whispers": "Ignorer les chuchotements",
+  "Actions": "Actions",
+  "Only what I am allowed to do": "Seulement ce qui m’est permis",
+  "Show everything": "Tout afficher",
+  "You may not send files to this channel": "Vous ne pouvez pas envoyer de fichiers dans ce salon",
+  "This folder is empty.": "Ce dossier est vide."
 }
