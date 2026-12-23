@@ -121,6 +121,12 @@ impl Shares {
 
     pub fn command(&mut self, cmd: ShareCmd) {
         match cmd {
+            ShareCmd::Switched if self.audio.screen_sharing() => self.outgoing.push((None, Signal::Who)),
+            ShareCmd::Switched => {
+                self.stop();
+                self.unwatch();
+                self.live.clear();
+            }
             ShareCmd::Start { item, quality, sound } => {
                 self.stop();
                 let (share, tx) = (self.number(), self.tx.clone());
@@ -165,7 +171,7 @@ impl Shares {
 
     /// A message from another program. Only people in our channel can share and watch.
     pub fn signal(&mut self, from: u16, data: &str) {
-        if from == self.own {
+        if from == self.own || !self.audio.screen_sharing() {
             return;
         }
         let Some(signal) = self.parts.add(from, data) else { return };
@@ -252,7 +258,7 @@ impl Shares {
 
     fn arrange(&mut self, own: u16, channel: u64, near: Vec<u16>) {
         self.own = own;
-        if self.channel.replace(channel) != Some(channel) {
+        if self.channel.replace(channel) != Some(channel) && self.audio.screen_sharing() {
             self.outgoing.push((None, Signal::Who));
         }
         if near == self.near {
@@ -311,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_newcomer_learns_who_shares() {
-        let mut s = Shares::new(Arc::new(|_| {}), Audio::start(Settings::default(), |_| {}));
+        let mut s = Shares::new(Arc::new(|_| {}), Audio::start(sharing(), |_| {}));
         let say = |s: &mut Shares, from, signal: Signal| signal::pack(&signal, 1).iter().for_each(|p| s.signal(from, p));
         // The news comes before the list of people.
         say(&mut s, 5, Signal::Live { share: 9 });
@@ -331,6 +337,23 @@ mod tests {
         // Someone who does not share has nothing to answer.
         say(&mut s, 5, Signal::Who);
         assert!(s.note(Note::Tick).is_empty());
+        // Switched off: nothing is shown, asked or heard, until it is switched on again.
+        say(&mut s, 5, Signal::Live { share: 9 });
+        assert_eq!(s.shown.live, [5]);
+        s.audio.configure(Settings::default());
+        s.command(ShareCmd::Switched);
+        say(&mut s, 5, Signal::Live { share: 10 });
+        s.arrange(2, 12, vec![5]);
+        assert!(s.shown.live.is_empty() && s.note(Note::Tick).is_empty());
+        s.audio.configure(sharing());
+        s.command(ShareCmd::Switched);
+        assert_eq!(s.note(Note::Tick), [(None, Signal::Who)]);
+    }
+
+    fn sharing() -> Settings {
+        let mut s = Settings::default();
+        s.screen_sharing = true;
+        s
     }
 
     /// Two programs on this computer, with the real screen, encoder and network.
@@ -353,7 +376,7 @@ mod tests {
                     Ui::Toast(t) => println!("{own}: {t}"),
                     _ => {}
                 });
-                let mut s = Shares::new(ui, Audio::start(Settings::default(), |_| {}));
+                let mut s = Shares::new(ui, Audio::start(sharing(), |_| {}));
                 (s.own, s.near) = (own, vec![other]);
                 s
             };

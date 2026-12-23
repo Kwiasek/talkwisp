@@ -103,6 +103,8 @@ enum Modal {
     Files { channel: u64, folder: String },
     Share,
     Identity,
+    /// Without an address this is a new server.
+    Bookmark(Option<String>),
     Server,
     Act { id: u16, name: String, act: panels::Act },
     Confirm { text: String, button: &'static str, admin: Admin },
@@ -127,6 +129,8 @@ pub struct Talkwisp {
     sub: Sub,
     kind: ChannelType,
     drop_password: bool,
+    /// The "connect when the program starts" switch in the dialog of a saved server.
+    auto: bool,
     ban_time: Option<i64>,
     talking: HashSet<u16>,
     whispering: Vec<u16>,
@@ -184,6 +188,7 @@ pub struct Talkwisp {
 }
 
 type Cx<'a> = Context<'a, Talkwisp>;
+
 
 fn icon(name: &'static str, color: impl Into<Hsla>, size: f32) -> impl IntoElement {
     svg().path(name).size(px(size)).flex_none().text_color(color.into())
@@ -295,7 +300,7 @@ fn field(label: &'static str, input: impl IntoElement) -> Div {
     div().flex().flex_col().gap(px(6.)).text_color(rgb(p().muted)).child(label).child(input)
 }
 
-fn flags(c: &ClientView) -> Div {
+fn flags(c: &ClientView, silenced: bool) -> Div {
     div()
         .flex()
         .flex_none()
@@ -303,6 +308,14 @@ fn flags(c: &ClientView) -> Div {
         .when(c.away.is_some(), |d| d.child(icon("moon", rgb(p().warn), 15.)))
         .when(c.deaf, |d| d.child(icon("ear", rgb(p().danger), 15.)))
         .when(c.mic_muted && !c.deaf, |d| d.child(icon("mic", rgb(p().danger), 15.)))
+        .when(silenced, |d| {
+            d.child(
+                div()
+                    .id("silenced")
+                    .child(icon("hush", rgb(p().danger), 15.))
+                    .tooltip(|w, cx| Tooltip::new(tr!("Muted for you")).build(w, cx)),
+            )
+        })
 }
 
 /// Icon, color and description of a channel's availability.
@@ -413,7 +426,10 @@ impl Talkwisp {
         }));
         subs.push(cx.subscribe_in(&f_name, window, |this, _, e: &InputEvent, _, cx| {
             if matches!(e, InputEvent::PressEnter { .. }) {
-                this.submit_act(cx);
+                match this.modal {
+                    Modal::Bookmark(_) => this.save_bookmark(cx),
+                    _ => this.submit_act(cx),
+                }
             }
         }));
         let setters: [(&Entity<SliderState>, fn(&mut Settings, f32)); 4] = [
@@ -467,6 +483,7 @@ impl Talkwisp {
             sub: Sub::None,
             kind: ChannelType::Temporary,
             drop_password: false,
+            auto: false,
             ban_time: None,
             talking: HashSet::new(),
             whispering: Vec::new(),
@@ -520,6 +537,11 @@ impl Talkwisp {
         this.reset_rooms();
         crate::tray::start(&this.core, look::handle(window));
         this.window_icon.update(window, this.core.dir());
+        if cfg!(not(feature = "demo")) {
+            if let Some(b) = this.core.settings().bookmarks.into_iter().find(|b| b.auto) {
+                this.connect_to(b.address, window, cx);
+            }
+        }
         #[cfg(feature = "demo")]
         {
             for e in crate::demo::events() {
@@ -768,6 +790,7 @@ impl Talkwisp {
         self.address.update(cx, |i, cx| i.set_value(address, window, cx));
         // A password typed for another server must not end up here.
         self.password.update(cx, |i, cx| i.set_value("", window, cx));
+        self.channel.update(cx, |i, cx| i.set_value("", window, cx));
         self.connect(cx);
     }
 
@@ -1049,9 +1072,20 @@ impl Talkwisp {
                         .flex()
                         .flex_col()
                         .gap(px(10.))
-                        .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(tr!("Recent servers")))
-                        .children(bookmarks.into_iter().take(6).enumerate().map(|(i, b)| {
-                            let gone = b.address.clone();
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .child(div().flex_1().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(tr!("Your servers")))
+                                .child(
+                                    self.round("add-server", "plus", 30., false)
+                                        .tooltip(|w, cx| Tooltip::new(tr!("Add a server")).build(w, cx))
+                                        .on_click(cx.listener(|this, _, w, cx| this.open_bookmark(None, w, cx))),
+                                ),
+                        )
+                        .child(div().id("servers").max_h(px(560.)).m(px(-12.)).p(px(12.)).overflow_y_scroll().flex().flex_col().gap(px(10.)).children(bookmarks.into_iter().enumerate().map(|(i, b)| {
+                            let (gone, edited) = (b.address.clone(), b.address.clone());
+                            let titled = b.name != b.address;
                             look::glass(div(), 20.)
                                 .id(("bookmark", i))
                                 .px_4()
@@ -1062,8 +1096,34 @@ impl Talkwisp {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(hover()))
                                 .child(avatar(&b.name, 40., false))
-                                .child(div().flex_1().min_w_0().truncate().child(b.name.clone()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(div().truncate().child(b.name.clone()))
+                                        .when(titled, |d| d.child(div().truncate().text_size(px(12.)).text_color(rgb(p().muted)).child(b.address.clone()))),
+                                )
+                                .when(b.auto, |d| {
+                                    d.child(
+                                        div()
+                                            .id("auto")
+                                            .child(icon("star", rgb(p().accent), 16.))
+                                            .tooltip(|w, cx| Tooltip::new(tr!("Connects when Talkwisp starts")).build(w, cx)),
+                                    )
+                                })
                                 .when(b.password.is_some(), |d| d.child(icon("lock", rgb(p().muted), 16.)))
+                                .child(
+                                    div()
+                                        .id("edit")
+                                        .p_1()
+                                        .rounded_full()
+                                        .hover(|s| s.bg(hover()))
+                                        .child(icon("pen", rgb(p().muted), 16.))
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            cx.stop_propagation();
+                                            this.open_bookmark(Some(edited.clone()), w, cx);
+                                        })),
+                                )
                                 .child(
                                     div()
                                         .id("forget")
@@ -1081,7 +1141,7 @@ impl Talkwisp {
                                     let address = b.address.clone();
                                     this.connect_to(address, window, cx);
                                 }))
-                        })),
+                        }))),
                 )
             })
     }
@@ -1233,6 +1293,7 @@ impl Talkwisp {
 
     fn sidebar(&self, snap: &Snapshot, cx: &mut Cx) -> impl IntoElement {
         let here = self.me().map(|c| c.channel);
+        let silenced = self.core.settings().silenced;
         let mut rows = Vec::new();
         for (i, ch) in snap.channels.iter().enumerate() {
             rows.push(self.channel_row(i, ch, here == Some(ch.id), cx));
@@ -1256,7 +1317,7 @@ impl Talkwisp {
                         .child(div().flex_1().min_w_0().truncate().child(c.name.clone()))
                         .children(self.live_mark(c.id, cx))
                         .child(self.badges(&c.badges, 15.))
-                        .child(flags(c))
+                        .child(flags(c, silenced.contains_key(&c.uid)))
                         .on_click(cx.listener(move |this, _, window, cx| this.open_profile(id, window, cx)))
                         .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| this.open_menu(menu::Target::Client(id), e.position, cx)));
                 rows.push(Self::drop_target(self.draggable(c, row), ch.id, cx).into_any_element());
@@ -1292,6 +1353,7 @@ impl Talkwisp {
 
     fn people(&self, snap: &Snapshot, cx: &mut Cx) -> impl IntoElement {
         let here = self.me().map(|c| c.channel);
+        let silenced = self.core.settings().silenced;
         // The margin leaves room for the shadows of the cards.
         div().id("people").max_h(px(294.)).m(px(-12.)).p(px(12.)).flex_none().overflow_y_scroll().child(
             div().flex().flex_wrap().gap_3().children(
@@ -1320,7 +1382,7 @@ impl Talkwisp {
                         )
                         .child(div().max_w_full().truncate().font_weight(FontWeight::MEDIUM).child(c.name.clone()))
                         .child(div().flex().items_center().gap_2().child(self.badges(&c.badges, 16.)).children(self.live_mark(id, cx)))
-                        .child(flags(c).absolute().top_2().right_2())
+                        .child(flags(c, silenced.contains_key(&c.uid)).absolute().top_2().right_2())
                         .on_click(cx.listener(move |this, _, window, cx| this.open_profile(id, window, cx)))
                         .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| this.open_menu(menu::Target::Client(id), e.position, cx)));
                     motion::appear(("card-in", c.id as usize), 12., self.draggable(c, card))
@@ -1792,6 +1854,18 @@ impl Talkwisp {
                     cx.notify();
                 }))
             })))
+            .child(div().flex().flex_wrap().gap_1().children([(true, tr!("Noise suppression on")), (false, tr!("Noise suppression off"))].map(|(on, label)| {
+                chip(label, label, s.noise == on).on_click(cx.listener(move |this, _, _, cx| {
+                    this.core.update_settings(true, |s| s.noise = on);
+                    cx.notify();
+                }))
+            })))
+            .child(div().flex().flex_wrap().gap_1().children([(true, tr!("Boost quiet speech")), (false, tr!("Do not boost speech"))].map(|(on, label)| {
+                chip(label, label, s.level == on).on_click(cx.listener(move |this, _, _, cx| {
+                    this.core.update_settings(true, |s| s.level = on);
+                    cx.notify();
+                }))
+            })))
             .child(div().flex().gap_1().children([(true, tr!("Hear whispers")), (false, tr!("Ignore whispers"))].map(|(on, label)| {
                 chip(label, label, s.whispers == on).on_click(cx.listener(move |this, _, _, cx| {
                     this.core.update_settings(true, |s| s.whispers = on);
@@ -1869,6 +1943,28 @@ impl Talkwisp {
                     cx.notify();
                 }))
             })))
+            .when(!s.silenced.is_empty(), |d| {
+                d.child(heading(tr!("Muted people"))).children(s.silenced.iter().enumerate().map(|(i, (uid, name))| {
+                    let uid = uid.clone();
+                    div().flex().items_center().gap_2().child(div().flex_1().min_w_0().truncate().child(name.clone())).child(
+                        chip(("unsilence", i), tr!("Unmute"), false).on_click(cx.listener(move |this, _, _, cx| {
+                            this.core.update_settings(true, |s| drop(s.silenced.remove(&uid)));
+                            cx.notify();
+                        })),
+                    )
+                }))
+            })
+            .child(heading(tr!("Experimental")))
+            .child(div().flex().flex_wrap().gap_1().children([(true, tr!("Screen sharing on")), (false, tr!("Screen sharing off"))].map(|(on, label)| {
+                chip(label, label, s.screen_sharing == on).on_click(cx.listener(move |this, _, _, cx| {
+                    this.core.update_settings(true, |s| s.screen_sharing = on);
+                    this.core.send(Cmd::Share(crate::share::ShareCmd::Switched));
+                    cx.notify();
+                }))
+            })))
+            .child(div().text_color(rgb(p().muted)).child(
+                tr!("Does not work in every network yet. Both people need it switched on, and they can see each other's IP address."),
+            ))
             .child(heading(tr!("Identity")))
             .child(div().flex().child(chip("identity", tr!("Show or import from TeamSpeak…"), false).on_click(cx.listener(|this, _, _, cx| this.open_identity(cx)))))
             .child(heading(tr!("About")))

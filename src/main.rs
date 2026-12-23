@@ -10,7 +10,7 @@ mod bans;
 mod core;
 #[cfg(feature = "demo")]
 mod demo;
-mod echo;
+mod voice;
 mod rights;
 mod share;
 mod transfers;
@@ -55,7 +55,7 @@ macro_rules! icons {
     };
 }
 icons!("mic", "ear", "moon", "leave", "gear", "lock", "send", "vol", "x", "min", "max", "info", "crown", "shield",
-    "wrench", "voice", "star", "plus", "door", "ban", "full", "whisper", "file", "folder", "screen", "expand");
+    "wrench", "voice", "star", "plus", "door", "ban", "full", "whisper", "file", "folder", "screen", "expand", "hush", "pen");
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {

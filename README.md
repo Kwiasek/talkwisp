@@ -18,11 +18,13 @@ It is an independent project, not affiliated with or endorsed by TeamSpeak Syste
 ## Features
 
 - **Voice** with voice activation, push to talk and a separate volume for every person
-- **Echo cancellation**, so that others do not hear themselves from your speakers
+- **Echo cancellation and noise suppression**, so that others hear you and not your speakers or your fan
+- **Muting a person just for you**, remembered on every server
+- **Saved servers** with their own name, nickname and start channel; one can connect when the program starts
 - **Whispering** to chosen people and channels, by holding a hotkey or with a switch
 - **Channel files**: sending, downloading, folders and deleting
 - **Chat** in the channel, on the server and in private, with clickable links
-- **Screen sharing (trial)** with sound, from Windows, to other Talkwisp users in your channel
+- **Screen sharing (experimental, off by default)** with sound, from Windows, to other Talkwisp users in your channel
 - **Hotkeys** for talking and muting that also work in games
 - **Profiles and channels**: avatars, descriptions, group icons, and icons showing which channels you can join
 - **Administration**: moving, kicking, banning and unbanning, groups, channels, permissions, server settings
@@ -61,8 +63,8 @@ To build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md).
   set in the settings. Without a choice the hotkey answers the last person who whispered to you.
 - Talkwisp starts with its own identity, so a server sees you as a new person. To keep your groups, export
   your identity in TeamSpeak (Tools → Identities) and import the file at the bottom of the settings.
-- Screen sharing is a trial. It connects computers directly, which some networks do not allow, mobile ones
-  in particular.
+- Screen sharing is experimental and has to be switched on in the settings by both people.
+  It connects computers directly, which some networks do not allow, mobile ones in particular.
 - Servers tie your permissions to the file `identity.json`. Keep a copy and never send it to anyone.
   It is in `%APPDATA%\Talkwisp` on Windows and in `~/.config/talkwisp` on Linux.
 - On Ubuntu 22.04 the window stays empty without a graphics card, because its software Vulkan driver is too old.

@@ -2,6 +2,14 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## 0.12.0
+
+- A person can be muted just for you, from their menu or profile. The program remembers it on every server, and the settings list everyone you muted
+- Noise suppression for the microphone, on by default, and an optional boost for quiet speech
+- Saved servers can have their own name, nickname, start channel and password, and one of them can connect when the program starts
+- Screen sharing is now experimental and off by default; it can be switched on in the settings
+- The microphone keeps tones above 16 kHz while the echo is being cancelled
+
 ## 0.11.1
 
 - Text can be selected with the mouse and copied with Ctrl+C: messages, descriptions, the identity, details of people and servers, and bans

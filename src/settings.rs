@@ -29,6 +29,46 @@ pub struct Bookmark {
     /// Channel passwords by channel number, encrypted the same way.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub channels: BTreeMap<u64, String>,
+    /// Used instead of the usual nickname when not empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub nickname: String,
+    /// The channel to start in.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub channel: String,
+    /// Connect when the program starts. At most one server has it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+}
+
+impl Bookmark {
+    fn new(address: &str) -> Self {
+        Self {
+            address: address.into(),
+            name: address.into(),
+            password: None,
+            channels: BTreeMap::new(),
+            nickname: String::new(),
+            channel: String::new(),
+            auto: false,
+        }
+    }
+
+    /// Set up by the user, so visiting other servers must not push it out of the list.
+    fn kept(&self) -> bool {
+        self.name != self.address || !self.nickname.is_empty() || !self.channel.is_empty() || self.auto
+    }
+}
+
+/// What the user can change about a saved server.
+#[derive(Clone, Debug, Default)]
+pub struct BookmarkForm {
+    pub address: String,
+    pub name: String,
+    pub nickname: String,
+    pub channel: String,
+    pub auto: bool,
+    /// `None` leaves the password alone, an empty one removes it.
+    pub password: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -47,6 +87,14 @@ pub struct Settings {
     pub show_all: bool,
     /// Removes the sound of the speakers from the microphone.
     pub echo_cancel: bool,
+    /// Removes steady noise from the microphone.
+    pub noise: bool,
+    /// Makes quiet speech louder.
+    pub level: bool,
+    /// Experimental: sharing and watching screens.
+    pub screen_sharing: bool,
+    /// People the user does not want to hear: unique ID and the last known name.
+    pub silenced: BTreeMap<String, String>,
     /// Whether other people's whispers are heard.
     pub whispers: bool,
     pub hotkeys: Hotkeys,
@@ -71,14 +119,12 @@ impl Settings {
     /// Moves the server to the top of the list, keeping its saved password.
     pub fn visit(&mut self, address: &str) {
         let known = self.bookmarks.iter().position(|b| b.address == address);
-        let bookmark = known.map(|i| self.bookmarks.remove(i)).unwrap_or_else(|| Bookmark {
-            address: address.into(),
-            name: address.into(),
-            password: None,
-            channels: BTreeMap::new(),
-        });
+        let bookmark = known.map(|i| self.bookmarks.remove(i)).unwrap_or_else(|| Bookmark::new(address));
         self.bookmarks.insert(0, bookmark);
-        self.bookmarks.truncate(12);
+        while self.bookmarks.len() > 12 {
+            let Some(i) = self.bookmarks.iter().rposition(|b| !b.kept()).filter(|i| *i > 0) else { break };
+            self.bookmarks.remove(i);
+        }
     }
 
     pub fn channel_password(&self, address: &str, channel: u64) -> Option<String> {
@@ -93,6 +139,44 @@ impl Settings {
             Some(sealed) => b.channels.insert(channel, sealed),
             None => b.channels.remove(&channel),
         };
+    }
+
+    /// Changes the server saved as `old`, or adds one.
+    pub fn save_bookmark(&mut self, old: Option<&str>, form: BookmarkForm) -> Result<(), &'static str> {
+        let address = form.address.trim();
+        if address.is_empty() {
+            return Err(tr!("Enter a server address"));
+        }
+        if old != Some(address) && self.bookmarks.iter().any(|b| b.address == address) {
+            return Err(tr!("This server is already on the list"));
+        }
+        let nickname = form.nickname.trim();
+        if !nickname.is_empty() && !(3..=30).contains(&nickname.chars().count()) {
+            return Err(tr!("The nickname must have 3 to 30 characters"));
+        }
+        let password = match form.password.as_deref() {
+            None => None,
+            Some("") => Some(None),
+            Some(p) => Some(Some(crate::secret::seal(p).ok_or(tr!("The password could not be saved"))?)),
+        };
+        if form.auto {
+            self.bookmarks.iter_mut().for_each(|b| b.auto = false);
+        }
+        let i = old.and_then(|old| self.bookmarks.iter().position(|b| b.address == old)).unwrap_or_else(|| {
+            self.bookmarks.insert(0, Bookmark::new(address));
+            0
+        });
+        let b = &mut self.bookmarks[i];
+        let name = form.name.trim();
+        b.address = address.into();
+        b.name = if name.is_empty() { address } else { name }.into();
+        b.nickname = nickname.into();
+        b.channel = form.channel.trim().into();
+        b.auto = form.auto;
+        if let Some(p) = password {
+            b.password = p;
+        }
+        Ok(())
     }
 
     pub fn password(&self, address: &str) -> Option<String> {
@@ -114,6 +198,10 @@ impl Default for Settings {
             volume: 1.0,
             show_all: false,
             echo_cancel: true,
+            noise: true,
+            level: false,
+            screen_sharing: false,
+            silenced: BTreeMap::new(),
             whispers: true,
             hotkeys: Hotkeys::default(),
             sounds: true,
@@ -223,6 +311,42 @@ mod tests {
         std::fs::write(dir.join("settings.json"), r#"{"bookmarks":[{"address":"x","name":"x"}]}"#).unwrap();
         assert_eq!(store.load().bookmarks.len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saved_servers_can_be_changed() {
+        let form = |address: &str| BookmarkForm { address: address.into(), ..Default::default() };
+        let mut s = Settings::default();
+        s.visit("a");
+        s.set_channel_password("a", 7, Some("x"));
+        let full = BookmarkForm {
+            name: " Friends ".into(),
+            nickname: "Bob".into(),
+            channel: "Lobby".into(),
+            auto: true,
+            password: Some("pass".into()),
+            ..form("b")
+        };
+        s.save_bookmark(Some("a"), full.clone()).unwrap();
+        assert_eq!((s.bookmarks.len(), s.bookmarks[0].name.as_str()), (1, "Friends"));
+        assert_eq!(s.password("b").as_deref(), Some("pass"));
+        assert_eq!(s.channel_password("b", 7).as_deref(), Some("x"), "kept after changing the address");
+        // Only one server connects by itself, and an address cannot repeat.
+        s.save_bookmark(None, BookmarkForm { auto: true, ..form("c") }).unwrap();
+        assert_eq!(s.bookmarks.iter().filter(|b| b.auto).map(|b| b.address.as_str()).collect::<Vec<_>>(), ["c"]);
+        assert!(s.save_bookmark(None, form("b")).is_err());
+        assert!(s.save_bookmark(Some("c"), form("b")).is_err());
+        assert!(s.save_bookmark(None, form(" ")).is_err());
+        assert!(s.save_bookmark(None, BookmarkForm { nickname: "x".into(), ..form("d") }).is_err());
+        // Without a new password the old one stays; an empty one removes it.
+        s.save_bookmark(Some("b"), BookmarkForm { name: "Friends".into(), ..form("b") }).unwrap();
+        assert!(s.password("b").is_some());
+        s.save_bookmark(Some("b"), BookmarkForm { password: Some(String::new()), name: "Friends".into(), ..form("b") }).unwrap();
+        assert!(s.password("b").is_none());
+        // Many visits do not push out a server with its own name.
+        (0..20).for_each(|i| s.visit(&format!("s{i}")));
+        assert_eq!(s.bookmarks.len(), 12);
+        assert!(s.bookmarks[0].address == "s19" && s.bookmarks.iter().any(|b| b.address == "b"));
     }
 
     #[test]

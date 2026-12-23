@@ -14,7 +14,7 @@ use tsclientlib::audio::AudioHandler;
 use tsclientlib::ClientId;
 use tsproto_packets::packets::{AudioData, CodecType, InAudioBuf, OutAudio, OutPacket};
 
-use crate::echo::Echo;
+use crate::voice::{Clean, Voice};
 use crate::settings::{Settings, VoiceMode};
 use crate::sounds::Sound;
 
@@ -80,6 +80,8 @@ impl StreamSound {
 pub struct Shared {
     handler: Mutex<AudioHandler<ClientId>>,
     user_volume: Mutex<HashMap<ClientId, f32>>,
+    /// Unique IDs of the people on the server, to recognize those the user silenced.
+    people: Mutex<HashMap<ClientId, String>>,
     sink: Mutex<Option<mpsc::Sender<OutPacket>>>,
     config: Mutex<Settings>,
     pub muted: AtomicBool,
@@ -137,9 +139,19 @@ impl Audio {
         let _ = self.tx.send(Cmd::Configure);
     }
 
+    pub fn screen_sharing(&self) -> bool {
+        self.shared.config.lock().unwrap().screen_sharing
+    }
+
+    fn silenced(&self, id: ClientId) -> bool {
+        let people = self.shared.people.lock().unwrap();
+        people.get(&id).is_some_and(|uid| self.shared.config.lock().unwrap().silenced.contains_key(uid))
+    }
+
     pub fn connect(&self, sink: mpsc::Sender<OutPacket>) {
         self.shared.handler.lock().unwrap().reset();
         self.shared.user_volume.lock().unwrap().clear();
+        self.shared.people.lock().unwrap().clear();
         // Numbers of people and channels belong to one connection.
         // The switch stays on, so that speech meant for one person does not go to the channel.
         *self.shared.whisper_to.lock().unwrap() = Targets::default();
@@ -216,9 +228,10 @@ impl Audio {
             return;
         }
         let from = match packet.data().data() {
+            AudioData::S2C { from, .. } if self.silenced(ClientId(*from)) => return,
             AudioData::S2C { from, .. } => ClientId(*from),
             AudioData::S2CWhisper { from, data, .. } => {
-                if !self.shared.config.lock().unwrap().whispers {
+                if !self.shared.config.lock().unwrap().whispers || self.silenced(ClientId(*from)) {
                     return;
                 }
                 if data.len() > 1 {
@@ -243,8 +256,10 @@ impl Audio {
         *self.shared.last_whisper.lock().unwrap()
     }
 
-    /// The server gives the numbers of people who left to others, who must not get the whisper.
-    pub fn forget_absent(&self, snap: &crate::model::Snapshot) {
+    /// The server gives the numbers of people who left to others, who must not get the whisper
+    /// or stay silenced.
+    pub fn people(&self, snap: &crate::model::Snapshot) {
+        *self.shared.people.lock().unwrap() = snap.clients.iter().map(|c| (ClientId(c.id), c.uid.clone())).collect();
         let here = |id: &u16| snap.clients.iter().any(|c| c.id == *id);
         let mut to = self.shared.whisper_to.lock().unwrap();
         to.clients.retain(here);
@@ -585,7 +600,8 @@ struct Capture {
     shared: Arc<Shared>,
     encoder: Encoder,
     gate: Gate,
-    echo: Option<Echo>,
+    /// Cleans the microphone, together with the settings it was made for.
+    voice: Option<(Clean, Voice)>,
     /// Where the current phrase goes.
     sending: Option<Route>,
 }
@@ -605,19 +621,20 @@ impl Capture {
         )?;
         encoder.enable_inband_fec()?;
         encoder.set_packet_loss_perc(5)?;
-        Ok(Self { shared, encoder, gate: Gate::default(), echo: None, sending: None })
+        Ok(Self { shared, encoder, gate: Gate::default(), voice: None, sending: None })
     }
 
     fn frame(&mut self, pcm: &mut [f32]) {
-        let (mode, threshold, gain, cancel) = {
+        let (mode, threshold, gain, clean) = {
             let c = self.shared.config.lock().unwrap();
-            (c.mode, c.threshold_db, c.mic_gain, c.echo_cancel)
+            (c.mode, c.threshold_db, c.mic_gain, Clean { echo: c.echo_cancel, noise: c.noise, level: c.level })
         };
-        if cancel {
+        if self.voice.as_ref().map(|v| v.0) != Some(clean) {
+            self.voice = clean.any().then(|| (clean, Voice::new(clean)));
+        }
+        if let Some((_, voice)) = &mut self.voice {
             let mut played = std::mem::take(&mut *self.shared.played.lock().unwrap());
-            self.echo.get_or_insert_with(Echo::new).process(&mut played, pcm);
-        } else {
-            self.echo = None;
+            voice.process(&mut played, pcm);
         }
         for s in pcm.iter_mut() {
             *s = (*s * gain).clamp(-1.0, 1.0);
@@ -694,6 +711,22 @@ fn rms_db(pcm: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn silenced_people_are_recognized_by_identity() {
+        let audio = Audio::start(Settings::default(), |_| {});
+        let who = |uid: &str| HashMap::from([(ClientId(5), uid.to_string())]);
+        *audio.shared.people.lock().unwrap() = who("loud");
+        assert!(!audio.silenced(ClientId(5)));
+        let mut s = Settings::default();
+        s.silenced.insert("loud".into(), "Loud".into());
+        audio.configure(s);
+        assert!(audio.silenced(ClientId(5)));
+        assert!(!audio.silenced(ClientId(6)));
+        // Someone else got the same number after that person left.
+        *audio.shared.people.lock().unwrap() = who("other");
+        assert!(!audio.silenced(ClientId(5)));
+    }
 
     #[test]
     fn resampler_keeps_length_and_pitch_across_blocks() {

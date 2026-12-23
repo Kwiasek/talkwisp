@@ -71,6 +71,12 @@ impl Talkwisp {
             let label = if watching { tr!("Stop watching") } else { tr!("Watch the screen") };
             items.push(item(label, move |this, _, _| this.watch(!watching, id)));
         }
+        if !c.uid.is_empty() {
+            let silenced = self.core.settings().silenced.contains_key(&c.uid);
+            let (uid, name) = (c.uid.clone(), c.name.clone());
+            let label = if silenced { tr!("Unmute for me") } else { tr!("Mute for me") };
+            items.push(item(label, move |this, _, _| this.core.silence(&uid, &name, !silenced)));
+        }
         let name = c.name.clone();
         if can.write {
             items.push(item(tr!("Send a message"), move |this, w, cx| this.write_to(id, name.clone(), w, cx)));
