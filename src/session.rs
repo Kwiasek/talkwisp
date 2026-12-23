@@ -67,6 +67,8 @@ pub struct ChatMessage {
     pub own: bool,
     pub text: String,
     pub poke: bool,
+    /// Unique ID of the other person in a private conversation, if known.
+    pub peer: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +124,8 @@ pub enum Ui {
     MuteChanged,
     Update(Update),
     Shares(ShareView),
+    /// Unique ID of the server; comes just before `State::Online`.
+    Server(String),
     /// A new picture of the screen we watch.
     Screen(Screen),
     /// Requests from the tray menu.
@@ -303,6 +307,7 @@ pub async fn run(
                         con.get_state()?.server.set_subscribed(true).send(&mut con)?;
                         audio.connect(audio_tx.clone());
                         let server = con.get_state()?.server.name.to_string();
+                        ui(Ui::Server(con.get_state()?.server.public_key.get_uid()));
                         ui(Ui::Status(State::Online, server));
                         audio.effect(Sound::Connected);
                         let info = &con.get_state()?.server;
@@ -809,10 +814,15 @@ fn on_message(
             (RoomId::Private(peer.0), peer_name)
         }
     };
+    let peer = match room {
+        RoomId::Private(id) => state.clients.get(&ClientId(id)).and_then(|c| c.uid.as_ref()).map(|u| u.to_string()),
+        _ => None,
+    }
+    .unwrap_or_default();
     if !own {
         audio.effect(if poke { Sound::Poke } else { Sound::Message });
     }
-    ui(Ui::Chat(ChatMessage { room, room_name, from: name, own, text, poke }));
+    ui(Ui::Chat(ChatMessage { room, room_name, from: name, own, text, poke, peer }));
     Ok(())
 }
 

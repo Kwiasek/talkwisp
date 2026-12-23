@@ -110,8 +110,7 @@ pub fn refresh() {
     update(|_| {});
 }
 
-pub fn poke(room: RoomId, from: &str, text: &str) {
-    let title = trf!("{name} pokes you", name = from);
+pub fn tell(room: Option<RoomId>, title: String, text: &str) {
     let text = if text.is_empty() { tr!("Click to reply").to_string() } else { text.replace('<', "&lt;") };
     std::thread::spawn(move || {
         let shown = notify_rust::Notification::new()
@@ -126,7 +125,7 @@ pub fn poke(room: RoomId, from: &str, text: &str) {
                 let core = CORE.lock().unwrap().upgrade();
                 if let (true, Some(core)) = (action == "default", core) {
                     core.notify(Ui::Show);
-                    core.notify(Ui::OpenRoom(room));
+                    room.into_iter().for_each(|r| core.notify(Ui::OpenRoom(r)));
                 }
             }),
             Err(error) => tracing::warn!(%error, "The notification could not be shown"),

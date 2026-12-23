@@ -53,6 +53,10 @@ Source: "..\..\dist\THIRD-PARTY-LICENSES.html"; DestDir: "{app}"
 Name: "{autoprograms}\Talkwisp"; Filename: "{app}\talkwisp.exe"; AppUserModelID: "Kwiasek.Talkwisp"
 Name: "{autodesktop}\Talkwisp"; Filename: "{app}\talkwisp.exe"; AppUserModelID: "Kwiasek.Talkwisp"; Tasks: desktopicon
 
+[Registry]
+; Written by the program when the user asks it to start with Windows, see src/autostart.rs.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Talkwisp"; Flags: uninsdeletevalue dontcreatekey
+
 [Run]
 Filename: "{app}\talkwisp.exe"; Description: "{cm:LaunchProgram,Talkwisp}"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\talkwisp.exe"; Flags: nowait; Check: Relaunch

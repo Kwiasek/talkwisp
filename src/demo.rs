@@ -83,7 +83,7 @@ pub fn events() -> Vec<Ui> {
     talk.topic = "[b]Casual[/b] talk".into();
     let msg = |room, room_name: &str, from: &str, text: &str| {
         Ui::Chat(ChatMessage {
-            room, room_name: room_name.into(), from: from.into(), own: from == "Tester", text: text.into(), poke: false,
+            room, room_name: room_name.into(), from: from.into(), own: from == "Tester", text: text.into(), poke: false, peer: String::new(),
         })
     };
     vec![

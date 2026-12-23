@@ -296,6 +296,16 @@ impl Core {
         });
     }
 
+    pub fn befriend(&self, uid: &str, name: &str, on: bool) {
+        self.update_settings(true, |s| {
+            if on {
+                s.friends.insert(uid.into(), name.into());
+            } else {
+                s.friends.remove(uid);
+            }
+        });
+    }
+
     /// Removes the server from the list together with its password.
     pub fn forget(&self, address: &str) {
         self.update_settings(true, |s| s.bookmarks.retain(|b| b.address != address));

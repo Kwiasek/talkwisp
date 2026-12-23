@@ -2,6 +2,12 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## Unreleased
+
+- Chat history: messages from the channel, the server and private conversations are saved on this computer and shown again after connecting. It can be switched off or deleted in the settings
+- Friends: add a person from their menu or profile, and Talkwisp tells you when they come to the server. The heart above the channel list shows who is here and where
+- Talkwisp can start together with the system, minimized; choose it in the settings
+
 ## 0.12.0
 
 - A person can be muted just for you, from their menu or profile. The program remembers it on every server, and the settings list everyone you muted
