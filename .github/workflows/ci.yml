@@ -17,6 +17,25 @@ jobs:
         with:
           cache-on-failure: true
       - run: cargo test --locked
+  # A program to try before the change is released.
+  windows-trial:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: talkwisp-windows-trial
+          path: |
+            target/release/talkwisp.exe
+            LICENSE-MIT
+            LICENSE-APACHE
+          if-no-files-found: error
+          retention-days: 30
   linux:
     runs-on: ubuntu-22.04
     steps:
