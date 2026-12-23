@@ -55,6 +55,7 @@ async fn run(sdp: String, other: Nat, screen: Screen, audio: Audio, answer: impl
     let mut link = Link::new(300_000).await?;
     link.other_side(&sdp);
     let reply = link.rtc.sdp_api().accept_offer(SdpOffer::from_sdp_string(&sdp)?)?;
+    link.open().await?;
     answer(reply.to_sdp_string(), link.nat);
     tracing::info!(own = ?link.nat, ?other, "Watching: connecting");
 

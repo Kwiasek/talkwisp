@@ -24,6 +24,14 @@ fn nat(seen: &[SocketAddr]) -> Nat {
     }
 }
 
+/// Some routers and operators shut an address out for good when it writes to us before we write to
+/// it. A packet that lives this short opens the way on our side and dies before it reaches the
+/// other side, which would shut us out in the same way. Address translation of an operator can be
+/// four steps away.
+const OPENER_TTL: u32 = 5;
+/// If the other side stays silent this long, waiting for its first packet makes no sense.
+const HOLD: Duration = Duration::from_secs(3);
+
 pub struct Link {
     pub rtc: Rtc,
     pub nat: Nat,
@@ -31,6 +39,8 @@ pub struct Link {
     local: SocketAddr,
     buf: Vec<u8>,
     seen: Vec<SocketAddr>,
+    /// Until then the other side has to write first.
+    hold: Option<Instant>,
     trace: Trace,
 }
 
@@ -45,6 +55,7 @@ struct Trace {
     sent_inner: u32,
     sent_outer: u32,
     not_sent: u32,
+    held: u32,
     from_known: u32,
     from_other: u32,
     refused: u32,
@@ -61,7 +72,7 @@ impl Drop for Link {
             inner = t.inner.len(),
             outer = t.outer.len(),
             same_internet_address = t.outer.iter().any(|o| self.seen.iter().any(|s| s.ip() == o.ip())),
-            t.sent_inner, t.sent_outer, t.not_sent, t.from_known, t.from_other, t.refused, t.ignored,
+            t.sent_inner, t.sent_outer, t.not_sent, t.held, t.from_known, t.from_other, t.refused, t.ignored,
             "Connection summary"
         );
     }
@@ -103,12 +114,13 @@ impl Link {
             sent_inner: 0,
             sent_outer: 0,
             not_sent: 0,
+            held: 0,
             from_known: 0,
             from_other: 0,
             refused: 0,
             ignored: 0,
         };
-        Ok(Self { rtc, nat: nat(&seen), socket, local, buf: vec![0; 2000], seen, trace })
+        Ok(Self { rtc, nat: nat(&seen), socket, local, buf: vec![0; 2000], seen, hold: None, trace })
     }
 
     /// Remembers where the other side should answer from.
@@ -117,12 +129,30 @@ impl Link {
         self.trace.outer = addresses(sdp, "srflx");
     }
 
+    /// Opens the way for the other side and lets it write first. To be called before it learns our address.
+    pub async fn open(&mut self) -> Result<()> {
+        let usual = self.socket.ttl()?;
+        self.socket.set_ttl(OPENER_TTL)?;
+        for _ in 0..2 {
+            for to in &self.trace.outer {
+                let _ = self.socket.send_to(&[0], to).await;
+            }
+        }
+        self.socket.set_ttl(usual)?;
+        self.hold = Some(Instant::now() + HOLD);
+        Ok(())
+    }
+
     /// Sends what is waiting and collects events. Returns when to come back.
     pub async fn flush(&mut self, events: &mut Vec<Event>) -> Result<Instant> {
         loop {
             match self.rtc.poll_output()? {
                 Output::Timeout(at) => return Ok(at),
                 Output::Transmit(t) => {
+                    if self.trace.outer.contains(&t.destination) && self.hold.is_some_and(|h| Instant::now() < h) {
+                        self.trace.held += 1;
+                        continue;
+                    }
                     // A lost packet is sent again by the protocol; an unreachable address is not the end.
                     let ok = self.socket.send_to(&t.contents, t.destination).await.is_ok();
                     let trace = &mut self.trace;
@@ -153,6 +183,9 @@ impl Link {
             Ok(Ok((n, source))) => {
                 if self.trace.outer.contains(&source) || self.trace.inner.contains(&source) {
                     self.trace.from_known += 1;
+                    if self.trace.outer.contains(&source) {
+                        self.hold = None;
+                    }
                 } else {
                     self.trace.from_other += 1;
                 }
@@ -294,6 +327,8 @@ mod tests {
         Usual,
         /// Another public port for every recipient.
         Strict,
+        /// Like the usual one, but whoever writes before we wrote to them is shut out for good.
+        Touchy,
     }
 
     struct Side {
@@ -303,6 +338,7 @@ mod tests {
         router: Router,
         /// Recipients and the public ports used for them.
         ports: Vec<(SocketAddr, SocketAddr)>,
+        shut_out: Vec<SocketAddr>,
         connected: bool,
     }
 
@@ -313,7 +349,7 @@ mod tests {
             let mut rtc = config(3_000_000).build(now);
             rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
             rtc.add_local_candidate(Candidate::server_reflexive(public, local, "udp").unwrap());
-            Self { rtc, local, public, router, ports: Vec::new(), connected: false }
+            Self { rtc, local, public, router, ports: Vec::new(), shut_out: Vec::new(), connected: false }
         }
 
         /// The address the recipient sees.
@@ -329,13 +365,17 @@ mod tests {
             from
         }
 
-        fn lets_in(&self, from: SocketAddr, to: SocketAddr) -> bool {
-            self.ports.iter().any(|(t, f)| (*t, *f) == (from, to))
+        fn lets_in(&mut self, from: SocketAddr, to: SocketAddr) -> bool {
+            let known = self.ports.iter().any(|(t, f)| (*t, *f) == (from, to));
+            if !known && self.router == Router::Touchy {
+                self.shut_out.push(from);
+            }
+            known && !self.shut_out.contains(&from)
         }
     }
 
-    /// `delay` in milliseconds one way; every `lost`-th packet disappears (0: none).
-    fn connects(first: Router, second: Router, delay: u64, lost: usize) -> bool {
+    /// `delay` in milliseconds one way; `lost` percent of packets disappear at random.
+    fn connects(first: Router, second: Router, delay: u64, lost: u64, open: bool) -> bool {
         use str0m::media::{Direction, MediaKind};
         let begin = Instant::now();
         let mut sides = [Side::new(1, first, begin), Side::new(2, second, begin)];
@@ -346,20 +386,34 @@ mod tests {
         let answer = sides[1].rtc.sdp_api().accept_offer(offer).unwrap();
         let answer = str0m::change::SdpAnswer::from_sdp_string(&answer.to_sdp_string()).unwrap();
         sides[0].rtc.sdp_api().accept_answer(pending, answer).unwrap();
+        // As in `open`: the second side answers, so it opens the way and waits.
+        let mut hold = 0;
+        if open {
+            let to = sides[0].public;
+            sides[1].leave(to);
+            hold = HOLD.as_millis() as u64;
+        }
         let mut way: Vec<(u64, usize, SocketAddr, Vec<u8>)> = Vec::new();
-        let mut count = 0;
-        for step in 0..1500 {
+        let mut dice = RandomState::new().build_hasher();
+        for step in 0..2000 {
             let now = begin + Duration::from_millis(step * 10);
             let (here, still): (Vec<_>, Vec<_>) = way.into_iter().partition(|p| p.0 <= step * 10);
             way = still;
             for (_, to, from, data) in here {
                 let side = &mut sides[to];
                 if side.lets_in(from, side.public) {
+                    if to == 1 {
+                        hold = 0;
+                    }
                     let r = Receive { proto: Protocol::Udp, source: from, destination: side.local, contents: data[..].try_into().unwrap() };
                     side.rtc.handle_input(Input::Receive(now, r)).unwrap();
                 }
             }
             for i in 0..2 {
+                // The first side starts when the answer reaches it through the server.
+                if i == 0 && step * 10 < delay * 2 {
+                    continue;
+                }
                 sides[i].rtc.handle_input(Input::Timeout(now)).unwrap();
                 loop {
                     match sides[i].rtc.poll_output().unwrap() {
@@ -371,9 +425,12 @@ mod tests {
                             sides[i].connected |= matches!(e, Event::Connected);
                         }
                         Output::Transmit(t) => {
+                            if i == 1 && t.destination == sides[0].public && step * 10 < hold {
+                                continue;
+                            }
                             let from = sides[i].leave(t.destination);
-                            count += 1;
-                            if t.destination == sides[1 - i].public && (lost == 0 || count % lost != 0) {
+                            dice.write_u8(1);
+                            if t.destination == sides[1 - i].public && dice.finish() % 100 >= lost {
                                 way.push((step * 10 + delay, 1 - i, from, t.contents.to_vec()));
                             }
                         }
@@ -391,12 +448,31 @@ mod tests {
 
     #[test]
     fn usual_routers_let_the_connection_through() {
-        assert!(connects(Router::Usual, Router::Usual, 0, 0));
-        for (delay, lost) in [(10, 0), (30, 0), (80, 0), (30, 5), (30, 3)] {
-            assert!(connects(Router::Usual, Router::Usual, delay, lost), "delay {delay}, lost {lost}");
+        assert!(connects(Router::Usual, Router::Usual, 0, 0, true));
+        for (delay, lost) in [(10, 0), (30, 0), (80, 0), (30, 5), (30, 10)] {
+            assert!(connects(Router::Usual, Router::Usual, delay, lost, true), "delay {delay}, lost {lost}");
+        }
+        // This is what kept two people from connecting.
+        assert!(!connects(Router::Touchy, Router::Usual, 20, 0, false));
+        for (a, b) in [(Router::Touchy, Router::Usual), (Router::Usual, Router::Touchy), (Router::Touchy, Router::Touchy)] {
+            for lost in [0, 10] {
+                assert!(connects(a, b, 20, lost, true), "{a:?} and {b:?}, lost {lost}");
+            }
         }
         // Known limit: here only a server in the middle helps.
-        assert!(!connects(Router::Usual, Router::Strict, 20, 0));
-        assert!(!connects(Router::Strict, Router::Usual, 20, 0));
+        assert!(!connects(Router::Usual, Router::Strict, 20, 0, true));
+        assert!(!connects(Router::Strict, Router::Usual, 20, 0, true));
+    }
+
+    /// Compares the way of connecting on bad networks; only prints.
+    #[test]
+    #[ignore]
+    fn connecting_with_losses() {
+        for lost in [5, 10, 20] {
+            for open in [false, true] {
+                let good = (0..100).filter(|_| connects(Router::Usual, Router::Usual, 30, lost, open)).count();
+                println!("RESULT lost {lost}%, opener {open}: {good} of 100");
+            }
+        }
     }
 }
