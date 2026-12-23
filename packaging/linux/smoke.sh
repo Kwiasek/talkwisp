@@ -6,7 +6,7 @@ failed=0
 for view in main settings profile; do
   data="$(mktemp -d)"
   echo '{"look":"green","language":"en"}' > "$data/settings.json"
-  TALKWISP_DATA="$data" TALKWISP_DEMO_VIEW=$view "$1" > "smoke/$view.txt" 2>&1 &
+  RUST_LOG=warn TALKWISP_DATA="$data" TALKWISP_DEMO_VIEW=$view "$1" > "smoke/$view.txt" 2>&1 &
   pid=$!
   sleep 8
   window="$(xwininfo -root -tree | awk '/"Talkwisp"/{print $1; exit}')"
