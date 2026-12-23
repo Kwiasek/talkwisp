@@ -20,6 +20,7 @@ It is an independent project, not affiliated with or endorsed by TeamSpeak Syste
 - **Voice** with voice activation, push to talk and a separate volume for every person
 - **Echo cancellation and noise suppression**, so that others hear you and not your speakers or your fan
 - **Muting a person just for you**, remembered on every server
+- **Chat history** and **friends**, with a notification when a friend comes to the server
 - **Saved servers** with their own name, nickname and start channel; one can connect when the program starts
 - **Whispering** to chosen people and channels, by holding a hotkey or with a switch
 - **Channel files**: sending, downloading, folders and deleting
@@ -77,6 +78,9 @@ To build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Talkwisp connects to the servers you choose and, when you check for updates, to GitHub.
 It has no telemetry.
+
+Chat history is saved only on your computer, in the `history` folder next to the settings, and it is not
+encrypted. You can switch it off or delete it in the settings.
 
 When you share your screen or watch someone, the picture goes directly between your computers, encrypted.
 The other person can then see your IP address. To find a way through routers, Talkwisp also asks public

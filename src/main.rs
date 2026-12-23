@@ -11,6 +11,8 @@ mod core;
 #[cfg(feature = "demo")]
 mod demo;
 mod voice;
+mod autostart;
+mod history;
 mod rights;
 mod share;
 mod transfers;
@@ -55,7 +57,7 @@ macro_rules! icons {
     };
 }
 icons!("mic", "ear", "moon", "leave", "gear", "lock", "send", "vol", "x", "min", "max", "info", "crown", "shield",
-    "wrench", "voice", "star", "plus", "door", "ban", "full", "whisper", "file", "folder", "screen", "expand", "hush", "pen");
+    "wrench", "voice", "star", "plus", "door", "ban", "full", "whisper", "file", "folder", "screen", "expand", "hush", "pen", "heart");
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
@@ -122,9 +124,10 @@ fn main() {
             let bounds = Bounds::centered(display, size(px(1180.), px(760.)), cx);
             let mut titlebar = TitleBar::title_bar_options();
             titlebar.title = Some("Talkwisp".into());
+            let background = std::env::args().any(|a| a == autostart::BACKGROUND);
             let options = WindowOptions {
                 display_id: display,
-                focus: !demo,
+                focus: !demo && !background,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(860.), px(580.))),
                 titlebar: Some(titlebar),
@@ -135,11 +138,14 @@ fn main() {
                 ..Default::default()
             };
             cx.open_window(options, move |window, cx| {
+                if background {
+                    window.minimize_window();
+                }
                 let view = cx.new(|cx| ui::Talkwisp::new(core, rx, window, cx));
                 cx.new(|cx| Root::new(view, window, cx))
             })
             .detach_and_log_err(cx);
-            if !demo {
+            if !demo && !background {
                 cx.activate(true);
             }
         });

@@ -72,6 +72,10 @@ impl Talkwisp {
             items.push(item(label, move |this, _, _| this.watch(!watching, id)));
         }
         if !c.uid.is_empty() {
+            let friend = self.core.settings().friends.contains_key(&c.uid);
+            let (uid, name) = (c.uid.clone(), c.name.clone());
+            let label = if friend { tr!("Remove from friends") } else { tr!("Add to friends") };
+            items.push(item(label, move |this, _, _| this.core.befriend(&uid, &name, !friend)));
             let silenced = self.core.settings().silenced.contains_key(&c.uid);
             let (uid, name) = (c.uid.clone(), c.name.clone());
             let label = if silenced { tr!("Unmute for me") } else { tr!("Mute for me") };

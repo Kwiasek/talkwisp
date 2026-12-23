@@ -20,7 +20,8 @@ const COLORS: u32 = WM_APP + 2;
 const POKE: u32 = WM_APP + 3;
 
 struct Poke {
-    room: RoomId,
+    /// The conversation to open after a click; a poke also flashes the taskbar button.
+    room: Option<RoomId>,
     title: String,
     text: String,
 }
@@ -141,7 +142,9 @@ fn announce(tray: HWND, main: HWND) {
         dwInfoFlags: NIIF_USER | NIIF_NOSOUND,
         ..Default::default()
     };
+    let mut urgent = false;
     if let Some(p) = &*LAST_POKE.lock().unwrap() {
+        urgent = p.room.is_some();
         fill(&mut data.szInfoTitle, &p.title);
         fill(&mut data.szInfo, if p.text.is_empty() { tr!("Click to reply") } else { &p.text });
     }
@@ -155,7 +158,9 @@ fn announce(tray: HWND, main: HWND) {
     // SAFETY: both structures are complete and live through the calls.
     unsafe {
         let shown = Shell_NotifyIconW(NIM_MODIFY, &data) != 0;
-        FlashWindowEx(&flash);
+        if urgent {
+            FlashWindowEx(&flash);
+        }
         tracing::debug!(shown, "Poke notification");
     }
 }
@@ -208,7 +213,7 @@ unsafe extern "system" fn on_message(tray: HWND, msg: u32, w: WPARAM, l: LPARAM)
                 (NIN_BALLOONUSERCLICK, Some(core)) => {
                     show(c.main as _);
                     if let Some(p) = LAST_POKE.lock().unwrap().take() {
-                        core.notify(Ui::OpenRoom(p.room));
+                        p.room.into_iter().for_each(|r| core.notify(Ui::OpenRoom(r)));
                     }
                 }
                 (WM_RBUTTONUP, Some(core)) => open_menu(tray, &core, c.main as _),
@@ -280,9 +285,10 @@ pub fn recolor(tile: u32, bars: u32) {
     }
 }
 
-/// A Windows notification and a flashing taskbar button until the window is in front again.
-pub fn poke(room: RoomId, from: &str, text: &str) {
-    *LAST_POKE.lock().unwrap() = Some(Poke { room, title: trf!("{name} pokes you", name = from), text: text.into() });
+/// A Windows notification. With a conversation to open, the taskbar button also flashes until the
+/// window is in front again.
+pub fn tell(room: Option<RoomId>, title: String, text: &str) {
+    *LAST_POKE.lock().unwrap() = Some(Poke { room, title, text: text.into() });
     let tray = TRAY.load(Relaxed);
     if tray != 0 {
         // SAFETY: as above.

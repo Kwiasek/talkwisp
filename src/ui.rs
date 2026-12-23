@@ -10,7 +10,7 @@ mod menu;
 mod motion;
 mod panels;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -36,6 +36,7 @@ use crate::admin::Admin;
 use crate::audio::device_names;
 use crate::bans::BanView;
 use crate::core::Core;
+use crate::history::{self, History, Saved};
 use crate::hotkeys::Action;
 use crate::rights::Rights;
 use crate::model::{ChannelCan, ChannelView, ClientCan, ClientView, Entry, Snapshot};
@@ -43,7 +44,7 @@ use crate::notices::Room;
 use crate::perms::PermView;
 use crate::pictures::Pic;
 use crate::richtext::{self, Rich};
-use crate::session::{ChatTarget, Cmd, RoomId, State, Ui};
+use crate::session::{ChatMessage, ChatTarget, Cmd, RoomId, State, Ui};
 use crate::settings::{Settings, VoiceMode};
 use crate::update::{Update, VERSION};
 use look::{p, r};
@@ -54,6 +55,8 @@ pub use look::draw_icon;
 pub use look::Look;
 
 const HISTORY: usize = 500;
+/// How many saved messages are shown at once.
+const HISTORY_PAGE: usize = 100;
 const FONT: &str = if cfg!(windows) { "Segoe UI" } else { ".SystemUIFont" };
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
@@ -70,8 +73,8 @@ struct Line {
     from: Option<(String, bool)>,
     body: Rich,
     poke: bool,
-    /// Only new lines slide in, not the ones shown again after changing the tab.
-    born: Instant,
+    /// Only new lines slide in, not the ones shown again after changing the tab. History has no time.
+    born: Option<Instant>,
     number: usize,
 }
 
@@ -79,6 +82,10 @@ struct ChatRoom {
     id: RoomId,
     name: String,
     lines: VecDeque<Line>,
+    /// The conversation's name in the history; empty when the person is not known.
+    key: String,
+    /// Saved messages not shown yet, oldest first.
+    older: Vec<Saved>,
     unread: bool,
 }
 
@@ -105,6 +112,7 @@ enum Modal {
     Identity,
     /// Without an address this is a new server.
     Bookmark(Option<String>),
+    Friends,
     Server,
     Act { id: u16, name: String, act: panels::Act },
     Confirm { text: String, button: &'static str, admin: Admin },
@@ -131,6 +139,12 @@ pub struct Talkwisp {
     drop_password: bool,
     /// The "connect when the program starts" switch in the dialog of a saved server.
     auto: bool,
+    /// Where messages are saved while connected.
+    history: Option<History>,
+    /// Deleting the history waits for a second click.
+    wipe: bool,
+    /// Whether the system starts the program, read when the settings open.
+    autostart: bool,
     ban_time: Option<i64>,
     talking: HashSet<u16>,
     whispering: Vec<u16>,
@@ -300,11 +314,26 @@ fn field(label: &'static str, input: impl IntoElement) -> Div {
     div().flex().flex_col().gap(px(6.)).text_color(rgb(p().muted)).child(label).child(input)
 }
 
-fn flags(c: &ClientView, silenced: bool) -> Div {
+/// What the user decided about people.
+struct Marks {
+    silenced: BTreeMap<String, String>,
+    friends: BTreeMap<String, String>,
+}
+
+impl Marks {
+    fn new(s: Settings) -> Self {
+        Self { silenced: s.silenced, friends: s.friends }
+    }
+}
+
+fn flags(c: &ClientView, marks: &Marks) -> Div {
+    let silenced = marks.silenced.contains_key(&c.uid);
+    let friend = marks.friends.contains_key(&c.uid);
     div()
         .flex()
         .flex_none()
         .gap_1()
+        .when(friend, |d| d.child(icon("heart", rgb(p().accent), 15.)))
         .when(c.away.is_some(), |d| d.child(icon("moon", rgb(p().warn), 15.)))
         .when(c.deaf, |d| d.child(icon("ear", rgb(p().danger), 15.)))
         .when(c.mic_muted && !c.deaf, |d| d.child(icon("mic", rgb(p().danger), 15.)))
@@ -336,9 +365,28 @@ fn open_link(url: &str, cx: &App) {
     }
 }
 
+fn local_now() -> time::OffsetDateTime {
+    time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc())
+}
+
 fn now() -> String {
-    let t = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    let t = local_now();
     format!("{:02}:{:02}", t.hour(), t.minute())
+}
+
+/// The time of a saved message, with the date unless it is from today.
+fn stamp(at: i64) -> String {
+    let t = time::OffsetDateTime::from_unix_timestamp(at).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+    let t = t.to_offset(time::UtcOffset::local_offset_at(t).unwrap_or(time::UtcOffset::UTC));
+    let today = local_now().date();
+    let clock = format!("{:02}:{:02}", t.hour(), t.minute());
+    if t.date() == today {
+        clock
+    } else if t.year() == today.year() {
+        format!("{:02}.{:02} {clock}", t.day(), t.month() as u8)
+    } else {
+        format!("{:02}.{:02}.{} {clock}", t.day(), t.month() as u8, t.year())
+    }
 }
 
 impl Talkwisp {
@@ -484,6 +532,9 @@ impl Talkwisp {
             kind: ChannelType::Temporary,
             drop_password: false,
             auto: false,
+            history: None,
+            wipe: false,
+            autostart: false,
             ban_time: None,
             talking: HashSet::new(),
             whispering: Vec::new(),
@@ -608,6 +659,7 @@ impl Talkwisp {
                         self.core.send(Cmd::Description(id));
                     }
                 }
+                self.greet_friends(&s, window, cx);
                 self.snap = Some(Arc::new(s));
                 // The description may have arrived after editing was opened from the menu.
                 if let Modal::EditChannel { id: Some(id), described: false, .. } = self.modal {
@@ -652,14 +704,15 @@ impl Talkwisp {
             Ui::Chat(m) if m.poke => {
                 let plain = richtext::parse(m.text.trim()).text.to_string();
                 if !window.is_window_active() {
-                    crate::tray::poke(m.room, &m.from, &plain);
+                    crate::tray::tell(Some(m.room), trf!("{name} pokes you", name = m.from), &plain);
                 } else if self.room != m.room {
                     self.toast(trf!("{name} pokes you", name = m.from), cx);
                 }
                 let text = if plain.is_empty() { tr!("pokes you").into() } else { trf!("pokes you: {text}", text = m.text) };
-                self.push(m.room, m.room_name, Some((m.from, false)), &text, true);
+                self.receive(ChatMessage { text, ..m });
             }
-            Ui::Chat(m) => self.push(m.room, m.room_name, Some((m.from, m.own)), &m.text, false),
+            Ui::Chat(m) => self.receive(m),
+            Ui::Server(uid) => self.history = Some(History::new(self.core.dir(), &uid)),
             Ui::OpenRoom(id) => {
                 // After reconnecting this conversation may no longer exist.
                 if self.rooms.iter().any(|r| r.id == id) {
@@ -667,8 +720,8 @@ impl Talkwisp {
                     self.select_room(id, window, cx);
                 }
             }
-            Ui::Notice(Room::Server, t) => self.push(RoomId::Server, String::new(), None, &t, false),
-            Ui::Notice(Room::Channel, t) => self.push(RoomId::Channel, String::new(), None, &t, false),
+            Ui::Notice(Room::Server, t) => self.push(RoomId::Server, None, &t, false),
+            Ui::Notice(Room::Channel, t) => self.push(RoomId::Channel, None, &t, false),
             Ui::Toast(t) => self.toast(t, cx),
             Ui::Connect(address) => {
                 self.connect_to(address, window, cx);
@@ -695,12 +748,21 @@ impl Talkwisp {
         cx.notify();
     }
 
-    fn push(&mut self, id: RoomId, name: String, from: Option<(String, bool)>, text: &str, poke: bool) {
+    fn receive(&mut self, m: ChatMessage) {
+        let key = self.open_room(m.room, m.room_name, &m.peer).key.clone();
+        self.push(m.room, Some((m.from.clone(), m.own)), &m.text, m.poke);
+        if let Some(h) = self.history.as_ref().filter(|_| !key.is_empty() && self.core.settings().keep_history) {
+            let at = time::OffsetDateTime::now_utc().unix_timestamp();
+            h.add(&key, &Saved { at, from: m.from, own: m.own, poke: m.poke, text: m.text.trim().into() });
+        }
+    }
+
+    fn push(&mut self, id: RoomId, from: Option<(String, bool)>, text: &str, poke: bool) {
         let current = self.room == id;
         let unread = !current && from.is_some();
-        let line = Line { time: now(), from, body: richtext::parse(text.trim()), poke, born: Instant::now(), number: self.next_line };
+        let line = Line { time: now(), from, body: richtext::parse(text.trim()), poke, born: Some(Instant::now()), number: self.next_line };
         self.next_line += 1;
-        let room = self.open_room(id, name);
+        let room = self.open_room(id, String::new(), "");
         room.lines.push_back(line);
         if room.lines.len() > HISTORY {
             room.lines.pop_front();
@@ -711,18 +773,100 @@ impl Talkwisp {
         }
     }
 
-    fn open_room(&mut self, id: RoomId, name: String) -> &mut ChatRoom {
-        let i = self.rooms.iter().position(|r| r.id == id).unwrap_or_else(|| {
-            self.rooms.push(ChatRoom { id, name, lines: VecDeque::new(), unread: false });
-            self.rooms.len() - 1
-        });
+    /// `peer` is the other person's unique ID, or empty when the caller does not know it.
+    fn open_room(&mut self, id: RoomId, name: String, peer: &str) -> &mut ChatRoom {
+        let old = self.rooms.iter().position(|r| r.id == id);
+        if let Some(i) = old {
+            let room = &mut self.rooms[i];
+            if peer.is_empty() || room.key == peer {
+                return &mut self.rooms[i];
+            }
+            if room.key.is_empty() {
+                room.key = peer.into();
+                return &mut self.rooms[i];
+            }
+        }
+        let key = match id {
+            RoomId::Channel => history::CHANNEL.to_string(),
+            RoomId::Server => history::SERVER.to_string(),
+            RoomId::Private(n) if peer.is_empty() => self.client(n).map(|c| c.uid.clone()).unwrap_or_default(),
+            RoomId::Private(_) => peer.into(),
+        };
+        let kept = self.history.as_ref().filter(|_| !key.is_empty() && self.core.settings().keep_history);
+        let older = kept.map(|h| h.load(&key)).unwrap_or_default();
+        let room = ChatRoom { id, name, lines: VecDeque::new(), key, older, unread: false };
+        let i = match old {
+            // The server gave the number of someone who left to another person.
+            Some(i) => {
+                self.rooms[i] = room;
+                i
+            }
+            None => {
+                self.rooms.push(room);
+                self.rooms.len() - 1
+            }
+        };
+        self.show_older(i);
         &mut self.rooms[i]
+    }
+
+    /// Moves a page of saved messages to the top of the conversation.
+    fn show_older(&mut self, room: usize) {
+        let room = &mut self.rooms[room];
+        let page = room.older.split_off(room.older.len().saturating_sub(HISTORY_PAGE));
+        for m in page.into_iter().rev() {
+            let body = richtext::parse(&m.text);
+            room.lines.push_front(Line { time: stamp(m.at), from: Some((m.from, m.own)), body, poke: m.poke, born: None, number: self.next_line });
+            self.next_line += 1;
+        }
+    }
+
+    /// Says when a friend comes to the server, and follows changes of their names.
+    fn greet_friends(&mut self, new: &Snapshot, window: &Window, cx: &mut Cx) {
+        let friends = self.core.settings().friends;
+        if friends.is_empty() {
+            return;
+        }
+        let here: Vec<_> = new.clients.iter().filter(|c| c.id != new.own && friends.contains_key(&c.uid)).collect();
+        if here.iter().any(|c| friends[&c.uid] != c.name) {
+            self.core.update_settings(true, |s| {
+                here.iter().for_each(|c| drop(s.friends.insert(c.uid.clone(), c.name.clone())));
+            });
+        }
+        // Right after connecting everybody is new.
+        let Some(old) = self.snap.clone() else { return };
+        for c in here.into_iter().filter(|c| !old.clients.iter().any(|o| o.uid == c.uid)) {
+            let text = trf!("{name} is on the server", name = c.name);
+            if window.is_window_active() {
+                self.toast(text, cx);
+            } else {
+                crate::tray::tell(None, text, &new.server);
+            }
+        }
+    }
+
+    fn wipe_history(&mut self, cx: &mut Cx) {
+        if !std::mem::replace(&mut self.wipe, true) {
+            return cx.notify();
+        }
+        self.wipe = false;
+        let note = match history::clear(self.core.dir()) {
+            Ok(()) => {
+                for room in &mut self.rooms {
+                    room.lines.clear();
+                    room.older.clear();
+                }
+                tr!("The chat history has been deleted").into()
+            }
+            Err(e) => trf!("The chat history could not be deleted: {error}", error = e),
+        };
+        self.toast(note, cx);
     }
 
     fn reset_rooms(&mut self) {
         self.rooms.clear();
-        self.open_room(RoomId::Channel, tr!("Channel").into());
-        self.open_room(RoomId::Server, tr!("Server").into());
+        self.open_room(RoomId::Channel, tr!("Channel").into(), "");
+        self.open_room(RoomId::Server, tr!("Server").into(), "");
         self.room = RoomId::Channel;
     }
 
@@ -753,7 +897,7 @@ impl Talkwisp {
 
     fn select_room(&mut self, id: RoomId, window: &mut Window, cx: &mut Cx) {
         self.room = id;
-        let room = self.open_room(id, String::new());
+        let room = self.open_room(id, String::new(), "");
         room.unread = false;
         let hint = match id {
             RoomId::Channel => tr!("Message to the channel").to_string(),
@@ -881,6 +1025,7 @@ impl Talkwisp {
     fn open_settings(&mut self, cx: &mut Cx) {
         self.modal = Modal::Settings;
         self.picker = None;
+        self.autostart = crate::autostart::is_on();
         self.core.audio.test(true);
         let names = cx.background_executor().spawn(async { device_names() });
         self.meter = Some(cx.spawn(async move |this, cx| {
@@ -902,6 +1047,7 @@ impl Talkwisp {
             self.core.hotkeys().cancel_capture();
             self.capturing = None;
             self.meter = None;
+            self.wipe = false;
             // Sliders save when released; this catches everything else.
             self.core.update_settings(true, |_| {});
         }
@@ -1293,7 +1439,7 @@ impl Talkwisp {
 
     fn sidebar(&self, snap: &Snapshot, cx: &mut Cx) -> impl IntoElement {
         let here = self.me().map(|c| c.channel);
-        let silenced = self.core.settings().silenced;
+        let marks = Marks::new(self.core.settings());
         let mut rows = Vec::new();
         for (i, ch) in snap.channels.iter().enumerate() {
             rows.push(self.channel_row(i, ch, here == Some(ch.id), cx));
@@ -1317,7 +1463,7 @@ impl Talkwisp {
                         .child(div().flex_1().min_w_0().truncate().child(c.name.clone()))
                         .children(self.live_mark(c.id, cx))
                         .child(self.badges(&c.badges, 15.))
-                        .child(flags(c, silenced.contains_key(&c.uid)))
+                        .child(flags(c, &marks))
                         .on_click(cx.listener(move |this, _, window, cx| this.open_profile(id, window, cx)))
                         .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| this.open_menu(menu::Target::Client(id), e.position, cx)));
                 rows.push(Self::drop_target(self.draggable(c, row), ch.id, cx).into_any_element());
@@ -1345,6 +1491,20 @@ impl Talkwisp {
                     .hover(|s| s.bg(hover()))
                     .children(self.icon_of(snap.icon, 18.))
                     .child(div().flex_1().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(snap.server.clone()))
+                    .child(
+                        div()
+                            .id("friends")
+                            .p_1()
+                            .rounded_full()
+                            .hover(|s| s.bg(p().over))
+                            .child(icon("heart", rgb(p().muted), 16.))
+                            .tooltip(|w, cx| Tooltip::new(tr!("Friends")).build(w, cx))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.modal = Modal::Friends;
+                                cx.notify();
+                            })),
+                    )
                     .child(icon("info", rgb(p().muted), 16.))
                     .on_click(cx.listener(|this, _, w, cx| this.open_server(w, cx))),
             )
@@ -1353,7 +1513,7 @@ impl Talkwisp {
 
     fn people(&self, snap: &Snapshot, cx: &mut Cx) -> impl IntoElement {
         let here = self.me().map(|c| c.channel);
-        let silenced = self.core.settings().silenced;
+        let marks = Marks::new(self.core.settings());
         // The margin leaves room for the shadows of the cards.
         div().id("people").max_h(px(294.)).m(px(-12.)).p(px(12.)).flex_none().overflow_y_scroll().child(
             div().flex().flex_wrap().gap_3().children(
@@ -1382,7 +1542,7 @@ impl Talkwisp {
                         )
                         .child(div().max_w_full().truncate().font_weight(FontWeight::MEDIUM).child(c.name.clone()))
                         .child(div().flex().items_center().gap_2().child(self.badges(&c.badges, 16.)).children(self.live_mark(id, cx)))
-                        .child(flags(c, silenced.contains_key(&c.uid)).absolute().top_2().right_2())
+                        .child(flags(c, &marks).absolute().top_2().right_2())
                         .on_click(cx.listener(move |this, _, window, cx| this.open_profile(id, window, cx)))
                         .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| this.open_menu(menu::Target::Client(id), e.position, cx)));
                     motion::appear(("card-in", c.id as usize), 12., self.draggable(c, card))
@@ -1435,7 +1595,7 @@ impl Talkwisp {
             .flat_map(|r| r.lines.iter())
             .map(|l| {
                 let row = self.message_row(l, cx);
-                if l.born.elapsed() < motion::APPEAR * 2 {
+                if l.born.is_some_and(|b| b.elapsed() < motion::APPEAR * 2) {
                     motion::appear(("new-line", l.number), 8., row.relative()).into_any_element()
                 } else {
                     row.into_any_element()
@@ -1443,6 +1603,7 @@ impl Talkwisp {
             })
             .collect();
         let empty = rows.is_empty();
+        let more = self.rooms.iter().position(|r| r.id == self.room && !r.older.is_empty());
         panel()
             .flex_1()
             .min_h_0()
@@ -1476,6 +1637,12 @@ impl Talkwisp {
                             .flex_col()
                             .gap(px(7.))
                             .when(empty, |d| d.text_color(rgb(p().muted)).child(tr!("Nobody has written anything yet.")))
+                            .children(more.map(|i| {
+                                div().flex().justify_center().child(chip("older", tr!("Show earlier messages"), false).on_click(cx.listener(move |this, _, _, cx| {
+                                    this.show_older(i);
+                                    cx.notify();
+                                })))
+                            }))
                             .children(rows)
                             // Dragging people or sliders elsewhere never selects messages.
                             .contain_text_selection("log-text"),
@@ -1935,6 +2102,28 @@ impl Talkwisp {
                         .on_click(cx.listener(|this, _, _, _| this.core.audio.effect(crate::sounds::Sound::Joined))),
                 )
             })
+            .child(heading(tr!("Chat history")))
+            .child(div().flex().flex_wrap().gap_1().children([(true, tr!("Keep messages")), (false, tr!("Do not keep messages"))].map(|(on, label)| {
+                chip(label, label, s.keep_history == on).on_click(cx.listener(move |this, _, _, cx| {
+                    this.core.update_settings(true, |s| s.keep_history = on);
+                    cx.notify();
+                }))
+            })))
+            .child(div().text_color(rgb(p().muted)).child(tr!("Messages are saved only on this computer, without encryption.")))
+            .child(div().flex().child(
+                chip("wipe", if self.wipe { tr!("Click again to delete everything") } else { tr!("Delete the history") }, self.wipe)
+                    .on_click(cx.listener(|this, _, _, cx| this.wipe_history(cx))),
+            ))
+            .child(heading(tr!("Starting")))
+            .child(div().flex().flex_wrap().gap_1().children([(true, tr!("Start with the system")), (false, tr!("Start only by hand"))].map(|(on, label)| {
+                chip(label, label, self.autostart == on).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Err(e) = crate::autostart::set(on) {
+                        this.toast(trf!("This could not be changed: {error}", error = e), cx);
+                    }
+                    this.autostart = crate::autostart::is_on();
+                    cx.notify();
+                }))
+            })))
             .child(heading(tr!("Actions")))
             .child(div().flex().gap_1().children([(false, tr!("Only what I am allowed to do")), (true, tr!("Show everything"))].map(|(on, label)| {
                 chip(label, label, s.show_all == on).on_click(cx.listener(move |this, _, _, cx| {

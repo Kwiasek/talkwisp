@@ -163,7 +163,8 @@ impl Talkwisp {
 
     pub(super) fn write_to(&mut self, id: u16, name: String, window: &mut Window, cx: &mut Cx) {
         self.close_modal(cx);
-        self.open_room(RoomId::Private(id), name);
+        let peer = self.client(id).map(|c| c.uid.clone()).unwrap_or_default();
+        self.open_room(RoomId::Private(id), name, &peer);
         self.select_room(RoomId::Private(id), window, cx);
         self.message.update(cx, |i, cx| i.focus(window, cx));
     }
@@ -332,6 +333,77 @@ impl Talkwisp {
             Ok(()) => self.close_modal(cx),
             Err(e) => self.toast(e.into(), cx),
         }
+    }
+
+    fn friends_view(&self, cx: &mut Cx) -> AnyElement {
+        let mut friends: Vec<_> = self
+            .core
+            .settings()
+            .friends
+            .into_iter()
+            .map(|(uid, name)| {
+                let person = self.snap.iter().flat_map(|s| &s.clients).find(|c| c.uid == uid).cloned();
+                (uid, name, person)
+            })
+            .collect();
+        friends.sort_by_key(|(_, name, person)| (person.is_none(), name.to_lowercase()));
+        let rows: Vec<_> = friends
+            .into_iter()
+            .enumerate()
+            .map(|(i, (uid, name, person))| {
+                let place = person.as_ref().and_then(|c| self.channel(c.channel)).map(|c| c.name.clone());
+                let place = place.map_or(tr!("Not on this server").to_string(), |channel| trf!("In {channel}", channel));
+                let id = person.as_ref().map(|c| c.id);
+                let face = match &person {
+                    Some(c) => self.face(c, 36., false).into_any_element(),
+                    None => avatar(&name, 36., false).opacity(0.5).into_any_element(),
+                };
+                div()
+                    .id(("friend", i))
+                    .p_3()
+                    .rounded(r(12.))
+                    .bg(p().inset)
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(face)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
+                            .child(div().truncate().text_size(px(12.)).text_color(rgb(p().muted)).child(place)),
+                    )
+                    .when_some(id, |d, id| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(hover()))
+                            .on_click(cx.listener(move |this, _, w, cx| this.open_profile(id, w, cx)))
+                    })
+                    .child(
+                        div()
+                            .id("unfriend")
+                            .p_1()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(hover()))
+                            .child(icon("x", rgb(p().muted), 16.))
+                            .tooltip(|w, cx| Tooltip::new(tr!("Remove from friends")).build(w, cx))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.core.befriend(&uid, "", false);
+                                cx.notify();
+                            })),
+                    )
+            })
+            .collect();
+        column()
+            .child(title(tr!("Friends")))
+            .when(rows.is_empty(), |d| {
+                d.child(div().text_color(rgb(p().muted)).child(tr!("Right-click a person and choose “Add to friends”. Talkwisp will tell you when they come to the server.")))
+            })
+            .child(div().flex().flex_col().gap_2().children(rows))
+            .child(primary("close-friends", tr!("Done")).on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))))
+            .into_any_element()
     }
 
     fn bookmark_view(&self, address: Option<&str>, cx: &mut Cx) -> AnyElement {
@@ -557,7 +629,16 @@ impl Talkwisp {
                                 this.write_to(id, name.clone(), window, cx)
                             })))
                         })
-                        .when(can.poke, |d| d.child(act("poke", Act::Poke, false, cx))),
+                        .when(can.poke, |d| d.child(act("poke", Act::Poke, false, cx)))
+                        .when(!c.uid.is_empty(), |d| {
+                            let friend = self.core.settings().friends.contains_key(&c.uid);
+                            let (uid, name) = (c.uid.clone(), c.name.clone());
+                            let label = if friend { tr!("Remove from friends") } else { tr!("Add to friends") };
+                            d.child(button("friend", label, false).on_click(cx.listener(move |this, _, _, cx| {
+                                this.core.befriend(&uid, &name, !friend);
+                                cx.notify();
+                            })))
+                        }),
                 )
                 .when(
                     can.shift || can.kick_channel || can.kick_server || can.ban || rights.describe || rights.talker || self.any_group(&c),
@@ -947,6 +1028,7 @@ impl Talkwisp {
             Modal::Channel(id) => self.channel_view(*id, cx),
             Modal::EditChannel { id, described, .. } => self.edit_view(*id, *described, cx),
             Modal::Perms(id) => self.perms_view(*id, cx),
+            Modal::Friends => self.friends_view(cx),
             Modal::Bookmark(address) => self.bookmark_view(address.as_deref(), cx),
             Modal::Server => self.server_view(cx),
             Modal::Bans => self.bans_view(cx),
@@ -1004,12 +1086,13 @@ impl Talkwisp {
                         own: false,
                         text: "Come to [b]Lobby[/b]".into(),
                         poke: true,
+                        peer: String::new(),
                     }),
                     window,
                     cx,
                 );
                 self.select_room(RoomId::Private(2), window, cx);
-                crate::tray::poke(RoomId::Private(2), "Alex", "Come to Lobby (Talkwisp test)");
+                crate::tray::tell(Some(RoomId::Private(2)), "Alex".into(), "Come to Lobby (Talkwisp test)");
             }
             "share" => {
                 let item = |source, name: &str| crate::share::Item { source, name: name.into(), process: None };
@@ -1026,6 +1109,17 @@ impl Talkwisp {
                     self.show_picture(Some(crate::share::Picture { width: w, height: h, data }), window, cx);
                 }
                 self.share.wide = view == "watch-wide";
+            }
+            "friends" => self.modal = Modal::Friends,
+            "history" => {
+                let h = crate::history::History::new(self.core.dir(), "demo");
+                let start = time::OffsetDateTime::now_utc().unix_timestamp() - 250 * 3600;
+                for i in 0..250 {
+                    let text = format!("Saved message number {i}, see https://example.com/{i}");
+                    h.add(crate::history::CHANNEL, &crate::history::Saved { at: start + i * 3600, from: "Alex".into(), own: i % 3 == 0, poke: false, text });
+                }
+                self.history = Some(h);
+                self.reset_rooms();
             }
             "home" => self.state = State::Offline,
             "bookmark" => {

@@ -95,6 +95,10 @@ pub struct Settings {
     pub screen_sharing: bool,
     /// People the user does not want to hear: unique ID and the last known name.
     pub silenced: BTreeMap<String, String>,
+    /// Friends: unique ID and the last known name.
+    pub friends: BTreeMap<String, String>,
+    /// Messages are saved on disk and shown again after connecting.
+    pub keep_history: bool,
     /// Whether other people's whispers are heard.
     pub whispers: bool,
     pub hotkeys: Hotkeys,
@@ -202,6 +206,8 @@ impl Default for Settings {
             level: false,
             screen_sharing: false,
             silenced: BTreeMap::new(),
+            friends: BTreeMap::new(),
+            keep_history: true,
             whispers: true,
             hotkeys: Hotkeys::default(),
             sounds: true,
@@ -272,7 +278,7 @@ impl Store {
     }
 }
 
-fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
+pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
