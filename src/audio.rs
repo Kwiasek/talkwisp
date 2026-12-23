@@ -40,6 +40,41 @@ impl Targets {
     }
 }
 
+/// 48 kHz stereo from the network, with a small reserve because packets come unevenly.
+#[derive(Default)]
+struct StreamSound {
+    queue: VecDeque<f32>,
+    playing: bool,
+    /// Volume lowered by the user, from 0 (full) to 1 (silent).
+    lowered: f32,
+}
+
+impl StreamSound {
+    const RESERVE: usize = 48 * 2 * 60;
+    const LIMIT: usize = 48 * 2 * 350;
+
+    fn push(&mut self, pcm: &[f32]) {
+        self.queue.extend(pcm);
+        // Too much waiting sound would lag behind the picture.
+        if self.queue.len() > Self::LIMIT {
+            self.queue.drain(..self.queue.len() - Self::RESERVE);
+        }
+    }
+
+    fn mix(&mut self, mix: &mut [f32], volume: f32) {
+        self.playing |= self.queue.len() >= Self::RESERVE;
+        if !self.playing || self.queue.len() < mix.len() {
+            self.playing = false;
+            return;
+        }
+        let volume = volume * (1.0 - self.lowered);
+        let part = self.queue.drain(..mix.len());
+        for (m, s) in mix.iter_mut().zip(part) {
+            *m += s * volume;
+        }
+    }
+}
+
 /// State shared with the audio threads.
 #[derive(Default)]
 pub struct Shared {
@@ -63,6 +98,8 @@ pub struct Shared {
     played: Mutex<Vec<f32>>,
     /// Event sounds being played: 48 kHz mono samples and the position.
     effects: Mutex<Vec<(Vec<f32>, usize)>>,
+    /// Sound of the screen we watch.
+    stream: Mutex<StreamSound>,
     output_ok: AtomicBool,
     input_failed: AtomicBool,
     output_failed: AtomicBool,
@@ -130,6 +167,24 @@ impl Audio {
         if effects.len() < 4 {
             effects.push((sound.samples(), 0));
         }
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn stream(&self, pcm: &[f32]) {
+        if self.shared.output_ok.load(Relaxed) {
+            self.shared.stream.lock().unwrap().push(pcm);
+        }
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn stream_end(&self) {
+        let mut s = self.shared.stream.lock().unwrap();
+        s.queue.clear();
+        s.playing = false;
+    }
+
+    pub fn set_stream_volume(&self, volume: f32) {
+        self.shared.stream.lock().unwrap().lowered = 1.0 - volume.clamp(0.0, 1.0);
     }
 
     /// Waits for event sounds to finish; used when closing the program.
@@ -417,6 +472,7 @@ fn open_output(shared: &Arc<Shared>, name: Option<&str>) -> Result<Stream> {
                     (if s.deaf.load(Relaxed) { 0.0 } else { c.volume }, c.sounds_volume, c.echo_cancel)
                 };
                 mix.iter_mut().for_each(|x| *x *= volume);
+                s.stream.lock().unwrap().mix(&mut mix, volume);
                 mix_effects(&mut s.effects.lock().unwrap(), &mut mix, effects_volume);
                 if echo {
                     let mut played = s.played.lock().unwrap();
@@ -657,6 +713,24 @@ mod tests {
             let max = 440.0 * std::f32::consts::TAU / to as f32 * 1.1;
             assert!(out.windows(2).all(|w| (w[1] - w[0]).abs() < max));
         }
+    }
+
+    #[test]
+    fn stream_sound_waits_for_a_reserve_and_does_not_lag() {
+        let mut s = StreamSound::default();
+        let mut mix = [0.0; FRAME];
+        s.push(&[0.5; FRAME]);
+        s.mix(&mut mix, 1.0);
+        assert_eq!(mix[0], 0.0, "too little to start");
+        s.push(&vec![0.5; StreamSound::RESERVE]);
+        s.mix(&mut mix, 0.5);
+        assert_eq!(mix[0], 0.25);
+        s.push(&vec![0.5; StreamSound::LIMIT]);
+        assert_eq!(s.queue.len(), StreamSound::RESERVE);
+        while s.playing {
+            s.mix(&mut mix, 1.0);
+        }
+        assert!(s.queue.len() < FRAME);
     }
 
     #[test]

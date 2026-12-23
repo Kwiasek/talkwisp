@@ -2,6 +2,10 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## Unreleased
+
+- Trial on Windows: sharing a screen or a window with sound, directly between Talkwisp users in one channel
+
 ## 0.9.1
 
 - Buttons and menu items for things the server does not allow you to do are hidden; “Show everything” in the settings brings them back

@@ -882,6 +882,7 @@ impl Talkwisp {
             Modal::Server => self.server_view(cx),
             Modal::Bans => self.bans_view(cx),
             Modal::Files { channel, folder } => self.files_view(*channel, folder, cx),
+            Modal::Share => self.share_view(cx),
             Modal::Act { name, act, .. } => self.act_view(name, *act, cx),
             Modal::Confirm { text, button, admin } => self.confirm_view(text, button, admin, cx),
             Modal::None | Modal::Settings | Modal::Password { .. } => return None,
@@ -935,6 +936,22 @@ impl Talkwisp {
                 );
                 self.select_room(RoomId::Private(2), window, cx);
                 crate::tray::poke(RoomId::Private(2), "Alex", "Come to Lobby (Talkwisp test)");
+            }
+            "share" => {
+                let item = |source, name: &str| crate::share::Item { source, name: name.into(), process: None };
+                use crate::share::Source::*;
+                self.share.items = vec![item(Screen(1), "2560×1440"), item(Window(1), "Notes"), item(Window(2), "A game with quite a long window title that has to be cut somewhere near here")];
+                self.share.chosen = Some(Window(1));
+                self.modal = Modal::Share;
+            }
+            "watch" | "watch-wide" | "live" => {
+                self.share.view = crate::share::ShareView { live: vec![2], viewers: Some(2), watching: (view != "live").then_some(2) };
+                let (w, h) = (1280u32, 720u32);
+                let data = (0..h).flat_map(|y| (0..w).flat_map(move |x| [(x / 5) as u8, 90, (y / 3) as u8, 255])).collect();
+                if view != "live" {
+                    self.show_picture(Some(crate::share::Picture { width: w, height: h, data }), window, cx);
+                }
+                self.share.wide = view == "watch-wide";
             }
             "server" => self.open_server(window, cx),
             "password" => self.ask_password(3, "Quiet corner".into(), true, window, cx),

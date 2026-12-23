@@ -66,6 +66,11 @@ impl Talkwisp {
             }
             return items;
         }
+        if self.share.view.live.contains(&id) {
+            let watching = self.share.view.watching == Some(id);
+            let label = if watching { tr!("Stop watching") } else { tr!("Watch the screen") };
+            items.push(item(label, move |this, _, _| this.watch(!watching, id)));
+        }
         let name = c.name.clone();
         if can.write {
             items.push(item(tr!("Send a message"), move |this, w, cx| this.write_to(id, name.clone(), w, cx)));

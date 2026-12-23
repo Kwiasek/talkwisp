@@ -2,6 +2,7 @@
 
 mod look;
 mod files;
+mod share;
 mod menu;
 mod motion;
 mod panels;
@@ -96,6 +97,7 @@ enum Modal {
     Perms(u64),
     Bans,
     Files { channel: u64, folder: String },
+    Share,
     Server,
     Act { id: u16, name: String, act: panels::Act },
     Confirm { text: String, button: &'static str, admin: Admin },
@@ -126,6 +128,8 @@ pub struct Talkwisp {
     reply_to: Option<u16>,
     show_all: bool,
     files: files::Files,
+    share: share::Sharing,
+    stream_volume: Entity<SliderState>,
     rooms: Vec<ChatRoom>,
     room: RoomId,
     log_scroll: ScrollHandle,
@@ -361,6 +365,7 @@ impl Talkwisp {
         let gain = slider(cx, 0., 4., 0.05, s.mic_gain);
         let sounds_volume = slider(cx, 0., 1., 0.02, s.sounds_volume);
         let user_volume = slider(cx, 0., 2., 0.05, 1.);
+        let stream_volume = slider(cx, 0., 1., 0.02, 1.);
 
         look::apply(&s, window, cx);
         let picker = |cx: &mut Cx, window: &mut Window, color: u32| {
@@ -431,6 +436,10 @@ impl Talkwisp {
                 cx.notify();
             }));
         }
+        subs.push(cx.subscribe(&stream_volume, |this, _, e: &SliderEvent, _| {
+            let (SliderEvent::Change(v) | SliderEvent::Release(v)) = e;
+            this.core.audio.set_stream_volume(v.end());
+        }));
         subs.push(cx.subscribe(&user_volume, |this, _, e: &SliderEvent, cx| {
             if let (SliderEvent::Change(v), Modal::Profile(id)) = (e, &this.modal) {
                 this.core.set_user_volume(*id, v.end());
@@ -466,6 +475,8 @@ impl Talkwisp {
             reply_to: None,
             show_all: s.show_all,
             files: Default::default(),
+            share: Default::default(),
+            stream_volume,
             rooms: Vec::new(),
             room: RoomId::Channel,
             log_scroll: ScrollHandle::new(),
@@ -642,6 +653,13 @@ impl Talkwisp {
             }
             Ui::MuteChanged => crate::tray::refresh(),
             Ui::Update(u) => self.update = u,
+            Ui::Shares(view) => self.on_shares(view, window, cx),
+            Ui::Screen(screen) => {
+                let picture = screen.lock().unwrap().take();
+                if picture.is_some() && self.share.view.watching.is_some() {
+                    self.show_picture(picture, window, cx);
+                }
+            }
             Ui::Show => window.activate_window(),
             Ui::Toggle => {
                 if window.is_window_active() {
@@ -889,13 +907,18 @@ impl Talkwisp {
         cx.notify();
     }
 
-    fn on_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Cx) {
+    fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Cx) {
         if self.capturing.is_some() || e.is_held {
             return;
         }
         let k = &e.keystroke;
         if k.key == "escape" && self.menu.take().is_some() {
             cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if k.key == "escape" && self.share.wide && matches!(self.modal, Modal::None) {
+            self.widen(false, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -1235,6 +1258,7 @@ impl Talkwisp {
                         .text_color(rgb(if talking { p().ink } else { p().muted }))
                         .child(div().size(px(7.)).flex_none().rounded_full().bg(rgb(dot)))
                         .child(div().flex_1().min_w_0().truncate().child(c.name.clone()))
+                        .children(self.live_mark(c.id, cx))
                         .child(self.badges(&c.badges, 15.))
                         .child(flags(c))
                         .on_click(cx.listener(move |this, _, window, cx| this.open_profile(id, window, cx)))
@@ -1301,7 +1325,7 @@ impl Talkwisp {
                                 .child(self.face(c, 56., talking)),
                         )
                         .child(div().max_w_full().truncate().font_weight(FontWeight::MEDIUM).child(c.name.clone()))
-                        .child(self.badges(&c.badges, 16.))
+                        .child(div().flex().items_center().gap_2().child(self.badges(&c.badges, 16.)).children(self.live_mark(id, cx)))
                         .child(flags(c).absolute().top_2().right_2())
                         .on_click(cx.listener(move |this, _, window, cx| this.open_profile(id, window, cx)))
                         .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| this.open_menu(menu::Target::Client(id), e.position, cx)));
@@ -1490,6 +1514,7 @@ impl Talkwisp {
                     .child(mic.on_click(act(Action::Mute)))
                     .child(self.round("deaf", "ear", 42., deaf).on_click(act(Action::Deafen)))
                     .child(self.round("away", "moon", 42., away).on_click(act(Action::Away)))
+                    .children(self.share_button(cx))
                     .child(
                         self.round_with("leave", "leave", 42., p().ink, hover(), rgb(p().danger_over))
                             .on_click(cx.listener(|this, _, _, _| this.core.send(Cmd::Disconnect))),
@@ -1970,10 +1995,14 @@ impl Render for Talkwisp {
                                                         d.child(div().text_color(rgb(p().muted)).truncate().child(topic))
                                                     }),
                                             )
-                                            .child(self.people(snap, cx))
+                                            .map(|d| match self.screen_view(cx).filter(|_| !self.share.wide) {
+                                                Some(s) => d.child(s),
+                                                None => d.child(self.people(snap, cx)),
+                                            })
                                             .child(self.chat(cx)),
                                     ),
                             )
+                            .children(self.sharing_note(cx))
                             .children(self.strip(cx))
                             .child(self.dock(cx))
                         }
@@ -1982,6 +2011,7 @@ impl Render for Talkwisp {
                             .child(div().flex_none().pb_5().flex().justify_center().child(self.settings_button(cx))),
                     }),
             )
+            .children(self.screen_view(cx).filter(|_| self.share.wide))
             .children(self.modal_view(window, cx))
             .children(self.menu_view(cx))
             .child(
