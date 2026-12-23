@@ -337,5 +337,6 @@
   "To keep your groups from TeamSpeak, open Tools → Identities there, right-click your identity, export it to a file and import that file here.": "Щоб зберегти групи з TeamSpeak, відкрийте там Інструменти → Ідентичності, клацніть свою правою кнопкою, експортуйте її у файл та імпортуйте його тут.",
   "Your current identity is kept, so you can go back to it. Do not give the file to anyone: whoever has it can pretend to be you.": "Поточна ідентичність зберігається, тож до неї можна повернутися. Нікому не давайте цей файл: хто його має, може видати себе за вас.",
   "This file has no TeamSpeak identity": "У цьому файлі немає ідентичності TeamSpeak",
-  "The current identity could not be kept": "Не вдалося зберегти поточну ідентичність"
+  "The current identity could not be kept": "Не вдалося зберегти поточну ідентичність",
+  "The server has not accepted your last mute or away change yet. Trying again…": "Сервер ще не прийняв останню зміну звуку або статусу. Повторюю…"
 }

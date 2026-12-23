@@ -337,5 +337,6 @@
   "To keep your groups from TeamSpeak, open Tools → Identities there, right-click your identity, export it to a file and import that file here.": "Pour garder vos groupes de TeamSpeak, ouvrez-y Outils → Identités, faites un clic droit sur la vôtre, exportez-la dans un fichier et importez ce fichier ici.",
   "Your current identity is kept, so you can go back to it. Do not give the file to anyone: whoever has it can pretend to be you.": "Votre identité actuelle est conservée, vous pourrez y revenir. Ne donnez ce fichier à personne : qui le possède peut se faire passer pour vous.",
   "This file has no TeamSpeak identity": "Ce fichier ne contient pas d’identité TeamSpeak",
-  "The current identity could not be kept": "L’identité actuelle n’a pas pu être conservée"
+  "The current identity could not be kept": "L’identité actuelle n’a pas pu être conservée",
+  "The server has not accepted your last mute or away change yet. Trying again…": "Le serveur n’a pas encore accepté le dernier changement de sourdine ou d’absence. Nouvel essai…"
 }
