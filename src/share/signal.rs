@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use base64::prelude::{Engine, BASE64_STANDARD_NO_PAD};
 use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
 use serde::{Deserialize, Serialize};
+use super::link::Nat;
 use tsclientlib::messages::c2s;
 use tsclientlib::{ClientId, InMessage, PluginTargetMode};
 use tsproto_packets::packets::OutCommand;
@@ -25,8 +26,8 @@ pub enum Signal {
     Stop { share: u32 },
     /// The sender wants to watch. `call` marks one attempt to connect.
     Join { share: u32, call: u32 },
-    Offer { call: u32, sdp: String },
-    Answer { call: u32, sdp: String },
+    Offer { call: u32, sdp: String, #[serde(default)] nat: Nat },
+    Answer { call: u32, sdp: String, #[serde(default)] nat: Nat },
     Leave { call: u32 },
     /// No more people can watch.
     Full { call: u32 },
@@ -111,7 +112,7 @@ mod tests {
     #[test]
     fn long_messages_survive_in_any_order() {
         let sdp: String = (0..900).map(|i| format!("a=line {}\r\n", i * 7919)).collect();
-        let s = Signal::Offer { call: 7, sdp };
+        let s = Signal::Offer { call: 7, sdp, nat: Nat::Strict };
         let mut list = pack(&s, 3);
         assert!(list.len() > 2 && list.iter().all(|p| p.len() < 750));
         list.reverse();

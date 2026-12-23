@@ -11,7 +11,7 @@ use str0m::media::{KeyframeRequestKind, MediaKind, Mid};
 use str0m::{Event, IceConnectionState};
 
 use super::codec::Decoder;
-use super::link::Link;
+use super::link::{Link, Nat};
 use super::sound::FRAME;
 use super::Screen;
 use crate::audio::Audio;
@@ -30,10 +30,10 @@ impl Watch {
     }
 
     /// The other side described the connection. `drawn` is called for every new picture.
-    pub fn connect(&mut self, sdp: String, screen: Screen, audio: Audio, answer: impl FnOnce(String) + Send + 'static, drawn: impl Fn() + Send + 'static, ended: impl FnOnce(String) + Send + 'static) {
+    pub fn connect(&mut self, sdp: String, other: Nat, screen: Screen, audio: Audio, answer: impl FnOnce(String, Nat) + Send + 'static, drawn: impl Fn() + Send + 'static, ended: impl FnOnce(String) + Send + 'static) {
         self.answered = true;
         self.task = Some(tokio::spawn(async move {
-            let e = match run(sdp, screen, audio, answer, drawn).await {
+            let e = match run(sdp, other, screen, audio, answer, drawn).await {
                 Ok(()) => String::new(),
                 Err(e) => format!("{e:#}"),
             };
@@ -50,10 +50,11 @@ impl Drop for Watch {
     }
 }
 
-async fn run(sdp: String, screen: Screen, audio: Audio, answer: impl FnOnce(String), drawn: impl Fn() + Send + 'static) -> Result<()> {
+async fn run(sdp: String, other: Nat, screen: Screen, audio: Audio, answer: impl FnOnce(String, Nat), drawn: impl Fn() + Send + 'static) -> Result<()> {
     let mut link = Link::new(300_000).await?;
     let reply = link.rtc.sdp_api().accept_offer(SdpOffer::from_sdp_string(&sdp)?)?;
-    answer(reply.to_sdp_string());
+    answer(reply.to_sdp_string(), link.nat);
+    tracing::info!(own = ?link.nat, ?other, "Watching: connecting");
 
     // Decoding takes a few milliseconds, too long for the thread that receives packets.
     let (frames, rx) = mpsc::sync_channel::<Arc<[u8]>>(30);
@@ -90,7 +91,10 @@ async fn run(sdp: String, screen: Screen, audio: Audio, answer: impl FnOnce(Stri
         let until = link.flush(&mut events).await?;
         for e in events.drain(..) {
             match e {
-                Event::Connected => connected = true,
+                Event::Connected => {
+                    connected = true;
+                    tracing::info!("Watching: connected");
+                }
                 Event::IceConnectionStateChange(IceConnectionState::Disconnected) => bail!(tr!("The connection was lost")),
                 Event::MediaAdded(m) if m.kind == MediaKind::Video => video = Some(m.mid),
                 Event::MediaData(d) if Some(d.mid) == video => {
@@ -108,6 +112,7 @@ async fn run(sdp: String, screen: Screen, audio: Audio, answer: impl FnOnce(Stri
             }
         }
         if !link.rtc.is_alive() || (!connected && made.elapsed() > Duration::from_secs(20)) {
+            tracing::info!(own = ?link.nat, ?other, "Watching: no connection");
             bail!(tr!("No direct connection could be made. One of the networks probably does not allow it."));
         }
         if broken.load(Relaxed) && asked.elapsed() > Duration::from_millis(400) {

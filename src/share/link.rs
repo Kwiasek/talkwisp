@@ -6,6 +6,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
+use serde::{Deserialize, Serialize};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, Input, Output, Rtc, RtcConfig};
 use tokio::net::UdpSocket;
@@ -13,8 +14,34 @@ use tokio::net::UdpSocket;
 /// They only tell us our address as seen from the internet; no pictures or sound go there.
 const STUN: [&str; 2] = ["stun.cloudflare.com:3478", "stun.l.google.com:19302"];
 
+/// How the router on the way to the internet treats us; decides whether others can reach us.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Nat {
+    /// One public port for everyone, which direct connections need.
+    Usual,
+    /// Another public port for every recipient, so the port we tell others is wrong.
+    Strict,
+    /// No address server answered.
+    Blocked,
+    /// Only one address server answered, or the other program is older.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+fn nat(seen: &[SocketAddr]) -> Nat {
+    match seen {
+        [] => Nat::Blocked,
+        [_] => Nat::Unknown,
+        [a, rest @ ..] if rest.iter().all(|b| a == b) => Nat::Usual,
+        _ => Nat::Strict,
+    }
+}
+
 pub struct Link {
     pub rtc: Rtc,
+    pub nat: Nat,
     socket: UdpSocket,
     local: SocketAddr,
     buf: Vec<u8>,
@@ -24,22 +51,13 @@ impl Link {
     pub async fn new(bitrate: u32) -> Result<Self> {
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
         let local = SocketAddr::new(local_ip()?, socket.local_addr()?.port());
-        let mut rtc = RtcConfig::new()
-            .clear_codecs()
-            .enable_h264(true)
-            .enable_opus(true, false)
-            .enable_bwe(Some((bitrate as u64).into()))
-            // Full pictures take many packets.
-            .set_send_buffer_video(4000)
-            .set_reordering_size_video(400)
-            .build(Instant::now());
+        let mut rtc = config(bitrate).build(Instant::now());
         rtc.add_local_candidate(Candidate::host(local, "udp")?);
-        if let Some(public) = public_address(&socket).await {
-            if public != local {
-                rtc.add_local_candidate(Candidate::server_reflexive(public, local, "udp")?);
-            }
+        let seen = public_addresses(&socket).await;
+        for public in seen.iter().filter(|a| **a != local) {
+            rtc.add_local_candidate(Candidate::server_reflexive(*public, local, "udp")?);
         }
-        Ok(Self { rtc, socket, local, buf: vec![0; 2000] })
+        Ok(Self { rtc, nat: nat(&seen), socket, local, buf: vec![0; 2000] })
     }
 
     /// Sends what is waiting and collects events. Returns when to come back.
@@ -79,6 +97,17 @@ impl Link {
     }
 }
 
+fn config(bitrate: u32) -> RtcConfig {
+    RtcConfig::new()
+        .clear_codecs()
+        .enable_h264(true)
+        .enable_opus(true, false)
+        .enable_bwe(Some((bitrate as u64).into()))
+        // Full pictures take many packets.
+        .set_send_buffer_video(4000)
+        .set_reordering_size_video(400)
+}
+
 /// Address in the local network used to reach the internet. Nothing is sent.
 fn local_ip() -> Result<std::net::IpAddr> {
     let s = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
@@ -90,15 +119,17 @@ fn local_ip() -> Result<std::net::IpAddr> {
     Ok(ip)
 }
 
-async fn public_address(socket: &UdpSocket) -> Option<SocketAddr> {
+/// Our address as every server sees it.
+async fn public_addresses(socket: &UdpSocket) -> Vec<SocketAddr> {
+    let mut seen = Vec::new();
     for server in STUN {
         match tokio::time::timeout(Duration::from_millis(1200), ask(socket, server)).await {
-            Ok(Ok(a)) => return Some(a),
+            Ok(Ok(a)) => seen.push(a),
             Ok(Err(error)) => tracing::info!(%server, %error, "No public address"),
             Err(_) => tracing::info!(%server, "The address server does not respond"),
         }
     }
-    None
+    seen
 }
 
 async fn ask(socket: &UdpSocket, server: &str) -> Result<SocketAddr> {
@@ -153,5 +184,108 @@ mod tests {
         for n in 0..p.len() {
             assert_eq!(parse_stun(&p[..n], &id), None);
         }
+    }
+
+    #[test]
+    fn routers_are_recognised() {
+        let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let (x, y) = (a("198.51.100.1:4000"), a("198.51.100.1:4001"));
+        assert_eq!([nat(&[]), nat(&[x]), nat(&[x, x]), nat(&[x, y])], [Nat::Blocked, Nat::Unknown, Nat::Usual, Nat::Strict]);
+        // Newer programs may know more kinds.
+        assert_eq!(serde_json::from_str::<Nat>("\"other\"").unwrap(), Nat::Unknown);
+    }
+
+    /// How a router treats packets.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Router {
+        /// One public port for everything, and answers only from where we wrote.
+        Usual,
+        /// Another public port for every recipient.
+        Strict,
+    }
+
+    struct Side {
+        rtc: Rtc,
+        local: SocketAddr,
+        public: SocketAddr,
+        router: Router,
+        /// Recipients and the public ports used for them.
+        ports: Vec<(SocketAddr, SocketAddr)>,
+        connected: bool,
+    }
+
+    impl Side {
+        fn new(n: u8, router: Router, now: Instant) -> Self {
+            let local: SocketAddr = format!("192.168.{n}.2:5000{n}").parse().unwrap();
+            let public: SocketAddr = format!("198.51.100.{n}:4000{n}").parse().unwrap();
+            let mut rtc = config(3_000_000).build(now);
+            rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
+            rtc.add_local_candidate(Candidate::server_reflexive(public, local, "udp").unwrap());
+            Self { rtc, local, public, router, ports: Vec::new(), connected: false }
+        }
+
+        /// The address the recipient sees.
+        fn leave(&mut self, to: SocketAddr) -> SocketAddr {
+            if let Some((_, from)) = self.ports.iter().find(|(t, _)| *t == to) {
+                return *from;
+            }
+            let mut from = self.public;
+            if self.router == Router::Strict {
+                from.set_port(self.public.port() + 100 + self.ports.len() as u16);
+            }
+            self.ports.push((to, from));
+            from
+        }
+
+        fn lets_in(&self, from: SocketAddr, to: SocketAddr) -> bool {
+            self.ports.iter().any(|(t, f)| (*t, *f) == (from, to))
+        }
+    }
+
+    fn connects(first: Router, second: Router) -> bool {
+        use str0m::media::{Direction, MediaKind};
+        let begin = Instant::now();
+        let mut sides = [Side::new(1, first, begin), Side::new(2, second, begin)];
+        let mut changes = sides[0].rtc.sdp_api();
+        changes.add_media(MediaKind::Video, Direction::SendOnly, None, None, None);
+        let (offer, pending) = changes.apply().unwrap();
+        let offer = str0m::change::SdpOffer::from_sdp_string(&offer.to_sdp_string()).unwrap();
+        let answer = sides[1].rtc.sdp_api().accept_offer(offer).unwrap();
+        let answer = str0m::change::SdpAnswer::from_sdp_string(&answer.to_sdp_string()).unwrap();
+        sides[0].rtc.sdp_api().accept_answer(pending, answer).unwrap();
+        for step in 0..1500 {
+            let now = begin + Duration::from_millis(step * 10);
+            for i in 0..2 {
+                sides[i].rtc.handle_input(Input::Timeout(now)).unwrap();
+                loop {
+                    match sides[i].rtc.poll_output().unwrap() {
+                        Output::Timeout(_) => break,
+                        Output::Event(e) => sides[i].connected |= matches!(e, Event::Connected),
+                        Output::Transmit(t) => {
+                            let from = sides[i].leave(t.destination);
+                            let other = &mut sides[1 - i];
+                            if other.lets_in(from, t.destination) {
+                                let r = Receive { proto: Protocol::Udp, source: from, destination: other.local, contents: t.contents[..].try_into().unwrap() };
+                                other.rtc.handle_input(Input::Receive(now, r)).unwrap();
+                            }
+                        }
+                    }
+                }
+            }
+            if sides.iter().all(|s| s.connected) {
+                println!("{first:?} and {second:?}: connected after {} ms", step * 10);
+                return true;
+            }
+        }
+        println!("{first:?} and {second:?}: no connection");
+        false
+    }
+
+    #[test]
+    fn usual_routers_let_the_connection_through() {
+        assert!(connects(Router::Usual, Router::Usual));
+        // Known limit: here only a server in the middle helps.
+        assert!(!connects(Router::Usual, Router::Strict));
+        assert!(!connects(Router::Strict, Router::Usual));
     }
 }

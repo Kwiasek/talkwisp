@@ -15,7 +15,7 @@ use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 
 use super::capture::{Capture, Next};
 use super::codec::Encoder;
-use super::link::Link;
+use super::link::{Link, Nat};
 use super::{picture, sound, Item, Quality};
 
 pub const MAX_VIEWERS: usize = 5;
@@ -31,7 +31,7 @@ pub enum Media {
 pub struct Viewer {
     pub client: u16,
     pub call: u32,
-    pub answer: Option<oneshot::Sender<String>>,
+    pub answer: Option<oneshot::Sender<(String, Nat)>>,
     media: mpsc::Sender<Media>,
     /// Estimated speed of the connection; zero before it is made.
     speed: Arc<AtomicU32>,
@@ -101,7 +101,7 @@ impl Host {
     }
 
     /// Prepares a connection for a viewer. `offer` gets the text to send them.
-    pub fn add(&self, client: u16, call: u32, offer: impl FnOnce(String) + Send + 'static, gone: impl FnOnce() + Send + 'static) -> bool {
+    pub fn add(&self, client: u16, call: u32, offer: impl FnOnce(String, Nat) + Send + 'static, gone: impl FnOnce() + Send + 'static) -> bool {
         let mut viewers = self.viewers.lock().unwrap();
         // Someone who joins again has lost the previous connection.
         viewers.retain(|v| v.client != client);
@@ -114,7 +114,7 @@ impl Host {
         let s = speed.clone();
         let task = tokio::spawn(async move {
             if let Err(error) = serve(quality, rx, answered, offer, &s, &key).await {
-                tracing::info!(%error, "A viewer is gone");
+                tracing::info!(%error, "Viewer: gone");
             }
             gone();
         });
@@ -200,15 +200,17 @@ fn video(item: &Item, q: Quality, stop: &AtomicBool, key: &AtomicBool, viewers: 
     Ok(())
 }
 
-async fn serve(q: Quality, mut media: mpsc::Receiver<Media>, answered: oneshot::Receiver<String>, offer: impl FnOnce(String), speed: &AtomicU32, key: &AtomicBool) -> Result<()> {
+async fn serve(q: Quality, mut media: mpsc::Receiver<Media>, answered: oneshot::Receiver<(String, Nat)>, offer: impl FnOnce(String, Nat), speed: &AtomicU32, key: &AtomicBool) -> Result<()> {
     let mut link = Link::new(q.bitrate / 2).await?;
     let mut changes = link.rtc.sdp_api();
     let video = changes.add_media(MediaKind::Video, Direction::SendOnly, None, None, None);
     let sound = changes.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);
     let (text, pending) = changes.apply().ok_or_else(|| anyhow!("nothing to offer"))?;
-    offer(text.to_sdp_string());
-    let answer = tokio::time::timeout(Duration::from_secs(20), answered).await??;
+    offer(text.to_sdp_string(), link.nat);
+    tracing::info!(own = ?link.nat, "Viewer: offer sent");
+    let (answer, other) = tokio::time::timeout(Duration::from_secs(20), answered).await??;
     link.rtc.sdp_api().accept_answer(pending, SdpAnswer::from_sdp_string(&answer)?)?;
+    tracing::info!(own = ?link.nat, ?other, "Viewer: connecting");
     link.rtc.bwe().set_bitrate(300_000.into(), (q.bitrate as u64 * 5 / 4).into());
 
     let made = Instant::now();
@@ -218,6 +220,7 @@ async fn serve(q: Quality, mut media: mpsc::Receiver<Media>, answered: oneshot::
         for e in events.drain(..) {
             match e {
                 Event::Connected => {
+                    tracing::info!("Viewer: connected");
                     connected = true;
                     speed.store(q.bitrate / 2, Relaxed);
                     key.store(true, Relaxed);
@@ -231,7 +234,7 @@ async fn serve(q: Quality, mut media: mpsc::Receiver<Media>, answered: oneshot::
             }
         }
         if !link.rtc.is_alive() || (!connected && made.elapsed() > Duration::from_secs(20)) {
-            bail!("no connection");
+            bail!("no connection, own network {:?}, other {other:?}", link.nat);
         }
         tokio::select! {
             r = link.receive(until) => r?,

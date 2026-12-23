@@ -109,6 +109,7 @@ impl Shares {
             _ => {}
         }
         if self.watch.as_ref().is_some_and(|w| !w.answered && w.since.elapsed() > Duration::from_secs(12)) {
+            tracing::info!("Watching: no offer came");
             self.unwatch();
             self.say(tr!("The other person's program does not respond").into());
         }
@@ -172,27 +173,29 @@ impl Shares {
             }
             Signal::Stop { share } if self.live.get(&from) == Some(&share) => self.ended(from),
             Signal::Join { share, call } => {
+                tracing::info!(from, "Viewer: wants to watch");
                 let Some(h) = self.host.as_ref().filter(|h| h.share == share) else { return };
                 let (offers, gone) = (self.tx.clone(), self.tx.clone());
                 let added = h.add(
                     from,
                     call,
-                    move |sdp| drop(offers.send(Note::Send(from, Signal::Offer { call, sdp }))),
+                    move |sdp, nat| drop(offers.send(Note::Send(from, Signal::Offer { call, sdp, nat }))),
                     move || drop(gone.send(Note::ViewerGone(call))),
                 );
                 if !added {
                     self.outgoing.push((Some(from), Signal::Full { call }));
                 }
             }
-            Signal::Offer { call, sdp } => {
+            Signal::Offer { call, sdp, nat } => {
                 let Some(w) = self.watch.as_mut().filter(|w| (w.client, w.call, w.answered) == (from, call, false)) else { return };
                 let (answers, ended) = (self.tx.clone(), self.tx.clone());
                 let ui = self.ui.clone();
                 w.connect(
                     sdp,
+                    nat,
                     self.screen.clone(),
                     self.audio.clone(),
-                    move |sdp| drop(answers.send(Note::Send(from, Signal::Answer { call, sdp }))),
+                    move |sdp, nat| drop(answers.send(Note::Send(from, Signal::Answer { call, sdp, nat }))),
                     {
                         let screen = self.screen.clone();
                         move || ui(Ui::Screen(screen.clone()))
@@ -200,11 +203,11 @@ impl Shares {
                     move |e| drop(ended.send(Note::WatchEnded(call, e))),
                 );
             }
-            Signal::Answer { call, sdp } => {
+            Signal::Answer { call, sdp, nat } => {
                 let Some(h) = &self.host else { return };
                 let mut viewers = h.viewers.lock().unwrap();
                 if let Some(a) = viewers.iter_mut().find(|v| (v.client, v.call) == (from, call)).and_then(|v| v.answer.take()) {
-                    let _ = a.send(sdp);
+                    let _ = a.send((sdp, nat));
                 }
             }
             Signal::Leave { call } => {
