@@ -119,6 +119,9 @@ impl Shown {
 #[cfg(windows)]
 fn place(hwnd: isize, corner: Corner, main: isize, show: bool) {
     use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    };
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -140,6 +143,10 @@ fn place(hwnd: isize, corner: Corner, main: isize, show: bool) {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | through);
             // A layered window stays invisible until it gets its opacity.
             SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            // The system would draw a shadow around the whole window, also where it is empty.
+            for (what, value) in [(DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED), (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND)] {
+                DwmSetWindowAttribute(hwnd, what as u32, (&raw const value).cast(), size_of_val(&value) as u32);
+            }
         }
         // The game may have moved to another display. Trial copies stay on the display of their main window.
         let game = if cfg!(feature = "demo") { main as _ } else { GetForegroundWindow() };
