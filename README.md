@@ -17,7 +17,9 @@ It is an independent project, not affiliated with or endorsed by TeamSpeak Syste
 
 ## Features
 
-- **Voice** with voice activation, push to talk and a separate volume for every person
+- **Voice** with voice activation, push to talk and a separate, remembered volume for every person
+- **Game overlay** on Windows, showing who is talking above a game in borderless or windowed mode
+- **Search** for people, channels and messages
 - **Echo cancellation and noise suppression**, so that others hear you and not your speakers or your fan
 - **Muting a person just for you**, remembered on every server
 - **Chat history** and **friends**, with a notification when a friend comes to the server

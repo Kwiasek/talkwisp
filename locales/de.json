@@ -381,5 +381,22 @@
   "Starting": "Start",
   "Start with the system": "Mit dem System starten",
   "Start only by hand": "Nur von Hand starten",
-  "This could not be changed: {error}": "Das konnte nicht geändert werden: {error}"
+  "This could not be changed: {error}": "Das konnte nicht geändert werden: {error}",
+  "Person or channel": "Person oder Kanal",
+  "Find in this conversation": "In dieser Unterhaltung suchen",
+  "Find a person or channel (Ctrl+F)": "Person oder Kanal finden (Strg+F)",
+  "Find a message (Ctrl+Shift+F)": "Nachricht finden (Strg+Umschalt+F)",
+  "Nothing found": "Nichts gefunden",
+  "Only the newest matching messages are shown.": "Es werden nur die neuesten passenden Nachrichten angezeigt.",
+  "Close this conversation": "Diese Unterhaltung schließen",
+  "Game overlay": "Overlay im Spiel",
+  "Overlay on": "Overlay an",
+  "Overlay off": "Overlay aus",
+  "Only talking people": "Nur sprechende Personen",
+  "Everybody in the channel": "Alle im Kanal",
+  "Top left": "Oben links",
+  "Top right": "Oben rechts",
+  "Bottom left": "Unten links",
+  "Bottom right": "Unten rechts",
+  "Shows who is talking above other windows while you use another program. In games choose the borderless or windowed mode.": "Zeigt über anderen Fenstern, wer spricht, während du ein anderes Programm benutzt. Wähle in Spielen den randlosen oder den Fenstermodus."
 }

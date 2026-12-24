@@ -147,7 +147,7 @@ impl Talkwisp {
     }
 
     pub(super) fn open_profile(&mut self, id: u16, window: &mut Window, cx: &mut Cx) {
-        let v = self.user_volumes.get(&id).copied().unwrap_or(1.);
+        let v = self.client(id).map_or(1., |c| self.core.user_volume(&c.uid));
         self.user_volume.update(cx, |s, cx| s.set_value(v, window, cx));
         self.core.send(Cmd::Profile(id));
         self.sub = Sub::None;
@@ -538,7 +538,7 @@ impl Talkwisp {
         };
         let own = self.snap.as_ref().is_some_and(|s| s.own == id);
         let (can, rights) = (self.can(&c), self.rights());
-        let v = self.user_volumes.get(&id).copied().unwrap_or(1.);
+        let v = self.core.user_volume(&c.uid);
         let act = |key: &'static str, act: Act, danger: bool, cx: &mut Cx| {
             let name = c.name.clone();
             button(key, act.texts().0, danger)
@@ -1057,6 +1057,21 @@ impl Talkwisp {
         };
         match view {
             "settings" => self.open_settings(cx),
+            "find" => {
+                self.toggle_find(true, window, cx);
+                self.toggle_find_text(true, window, cx);
+                self.find.update(cx, |i, cx| i.set_value("a", window, cx));
+                self.find_text.update(cx, |i, cx| i.set_value("e", window, cx));
+                self.find_messages(cx);
+            }
+            "overlay" | "overlay-all" => {
+                let everybody = view == "overlay-all";
+                self.core.update_settings(false, |s| {
+                    s.overlay = crate::settings::OverlaySettings { on: true, everybody, corner: crate::settings::Corner::TopRight };
+                });
+                self.active = false;
+                self.sync_overlay(window, cx);
+            }
             "identity" => {
                 self.open_identity(cx);
                 self.own_identity = Some(("dGVzdC1pZGVudGl0eS1vZi1kZW1v=".into(), true));

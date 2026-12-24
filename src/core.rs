@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tsclientlib::ClientId;
 
 use crate::audio::Audio;
 use crate::hotkeys::{Action, Listener};
@@ -379,8 +378,23 @@ impl Core {
         }
     }
 
-    pub fn set_user_volume(&self, id: u16, volume: f32) {
-        self.audio.set_user_volume(ClientId(id), volume);
+    /// Remembered on every server, because the unique ID stays the same.
+    pub fn set_user_volume(&self, uid: &str, volume: f32, save: bool) {
+        self.update_settings(save, |s| {
+            if (volume - 1.).abs() < 0.01 {
+                s.volumes.remove(uid);
+            } else {
+                s.volumes.insert(uid.into(), volume);
+            }
+        });
+    }
+
+    pub fn user_volume(&self, uid: &str) -> f32 {
+        self.settings.lock().unwrap().volumes.get(uid).copied().unwrap_or(1.)
+    }
+
+    pub fn overlay(&self) -> crate::settings::OverlaySettings {
+        self.settings.lock().unwrap().overlay
     }
 
     pub fn hotkeys(&self) -> Listener {

@@ -79,8 +79,7 @@ impl StreamSound {
 #[derive(Default)]
 pub struct Shared {
     handler: Mutex<AudioHandler<ClientId>>,
-    user_volume: Mutex<HashMap<ClientId, f32>>,
-    /// Unique IDs of the people on the server, to recognize those the user silenced.
+    /// Unique IDs of the people on the server, to recognize those the user silenced or made louder.
     people: Mutex<HashMap<ClientId, String>>,
     sink: Mutex<Option<mpsc::Sender<OutPacket>>>,
     config: Mutex<Settings>,
@@ -148,9 +147,15 @@ impl Audio {
         people.get(&id).is_some_and(|uid| self.shared.config.lock().unwrap().silenced.contains_key(uid))
     }
 
+    fn volume_of(&self, id: ClientId) -> f32 {
+        let people = self.shared.people.lock().unwrap();
+        let config = self.shared.config.lock().unwrap();
+        // The file can be edited by hand.
+        people.get(&id).and_then(|uid| config.volumes.get(uid)).map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 2.0) } else { 1.0 })
+    }
+
     pub fn connect(&self, sink: mpsc::Sender<OutPacket>) {
         self.shared.handler.lock().unwrap().reset();
-        self.shared.user_volume.lock().unwrap().clear();
         self.shared.people.lock().unwrap().clear();
         // Numbers of people and channels belong to one connection.
         // The switch stays on, so that speech meant for one person does not go to the channel.
@@ -218,10 +223,6 @@ impl Audio {
         f32::from_bits(self.shared.level_db.load(Relaxed))
     }
 
-    pub fn set_user_volume(&self, id: ClientId, volume: f32) {
-        self.shared.user_volume.lock().unwrap().insert(id, volume);
-    }
-
     pub fn play(&self, packet: InAudioBuf) {
         // Without a working output nobody drains the queues.
         if !self.shared.output_ok.load(Relaxed) {
@@ -242,7 +243,7 @@ impl Audio {
             }
             _ => return,
         };
-        let volume = self.shared.user_volume.lock().unwrap().get(&from).copied().unwrap_or(1.0);
+        let volume = self.volume_of(from);
         let mut handler = self.shared.handler.lock().unwrap();
         if let Err(error) = handler.handle_packet(from, packet) {
             tracing::debug!(%error, "Rejected audio packet");
@@ -726,6 +727,20 @@ mod tests {
         // Someone else got the same number after that person left.
         *audio.shared.people.lock().unwrap() = who("other");
         assert!(!audio.silenced(ClientId(5)));
+    }
+
+    #[test]
+    fn volume_follows_the_person_and_not_the_number() {
+        let audio = Audio::start(Settings::default(), |_| {});
+        let mut s = Settings::default();
+        s.volumes.insert("quiet".into(), 1.6);
+        s.volumes.insert("broken".into(), 90.0);
+        audio.configure(s);
+        *audio.shared.people.lock().unwrap() =
+            HashMap::from([(ClientId(5), "quiet".into()), (ClientId(6), "other".into()), (ClientId(7), "broken".into())]);
+        assert_eq!([4, 5, 6, 7].map(|n| audio.volume_of(ClientId(n))), [1.0, 1.6, 1.0, 2.0]);
+        *audio.shared.people.lock().unwrap() = HashMap::from([(ClientId(9), "quiet".into())]);
+        assert_eq!([5, 9].map(|n| audio.volume_of(ClientId(n))), [1.0, 1.6]);
     }
 
     #[test]

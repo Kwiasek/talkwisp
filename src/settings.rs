@@ -19,6 +19,36 @@ pub enum VoiceMode {
     Always,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Corner {
+    #[default]
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Corner {
+    pub fn right(self) -> bool {
+        matches!(self, Self::TopRight | Self::BottomRight)
+    }
+
+    pub fn bottom(self) -> bool {
+        matches!(self, Self::BottomLeft | Self::BottomRight)
+    }
+}
+
+/// The small window above a game.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OverlaySettings {
+    pub on: bool,
+    /// Also people who are not talking.
+    pub everybody: bool,
+    pub corner: Corner,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Bookmark {
     pub address: String,
@@ -95,6 +125,9 @@ pub struct Settings {
     pub screen_sharing: bool,
     /// People the user does not want to hear: unique ID and the last known name.
     pub silenced: BTreeMap<String, String>,
+    /// How loud single people are, by unique ID. Nobody at the usual volume is listed.
+    pub volumes: BTreeMap<String, f32>,
+    pub overlay: OverlaySettings,
     /// Friends: unique ID and the last known name.
     pub friends: BTreeMap<String, String>,
     /// Messages are saved on disk and shown again after connecting.
@@ -206,6 +239,8 @@ impl Default for Settings {
             level: false,
             screen_sharing: false,
             silenced: BTreeMap::new(),
+            volumes: BTreeMap::new(),
+            overlay: OverlaySettings::default(),
             friends: BTreeMap::new(),
             keep_history: true,
             whispers: true,

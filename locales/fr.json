@@ -381,5 +381,22 @@
   "Starting": "Démarrage",
   "Start with the system": "Démarrer avec le système",
   "Start only by hand": "Démarrer à la main",
-  "This could not be changed: {error}": "Impossible de modifier ce réglage : {error}"
+  "This could not be changed: {error}": "Impossible de modifier ce réglage : {error}",
+  "Person or channel": "Personne ou salon",
+  "Find in this conversation": "Rechercher dans cette conversation",
+  "Find a person or channel (Ctrl+F)": "Trouver une personne ou un salon (Ctrl+F)",
+  "Find a message (Ctrl+Shift+F)": "Trouver un message (Ctrl+Maj+F)",
+  "Nothing found": "Aucun résultat",
+  "Only the newest matching messages are shown.": "Seuls les messages correspondants les plus récents sont affichés.",
+  "Close this conversation": "Fermer cette conversation",
+  "Game overlay": "Superposition en jeu",
+  "Overlay on": "Superposition activée",
+  "Overlay off": "Superposition désactivée",
+  "Only talking people": "Seulement ceux qui parlent",
+  "Everybody in the channel": "Tout le salon",
+  "Top left": "En haut à gauche",
+  "Top right": "En haut à droite",
+  "Bottom left": "En bas à gauche",
+  "Bottom right": "En bas à droite",
+  "Shows who is talking above other windows while you use another program. In games choose the borderless or windowed mode.": "Affiche qui parle au-dessus des autres fenêtres pendant que vous utilisez un autre programme. Dans les jeux, choisissez le mode fenêtré ou sans bordure."
 }
