@@ -40,6 +40,7 @@ Leave names in braces, such as `{name}`, unchanged. `cargo test` finds missing a
 ## Releasing
 
 Change the version in `Cargo.toml`, describe it in `CHANGELOG.md`, commit, and push a tag such as `v1.2.3`.
-GitHub Actions builds, tests and publishes the packages.
+GitHub Actions builds, tests and publishes the packages, then opens a pull request with the new version of
+`packaging/aur`. Merge it when its tests pass. For an older release, start the AUR workflow by hand.
 
 By contributing you agree that your work is licensed under MIT and Apache-2.0, like the rest of the project.

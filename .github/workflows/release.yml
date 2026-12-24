@@ -119,6 +119,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.publish.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -126,10 +128,21 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Publish
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
           awk -v v="$version" '$0 ~ "^## \\[?" v {on=1; next} /^## /{on=0} on' CHANGELOG.md > notes.md
           gh release create "$GITHUB_REF_NAME" dist/* --title "Talkwisp $version" --notes-file notes.md --verify-tag
+  aur:
+    needs: publish
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    uses: ./.github/workflows/aur.yml
+    with:
+      version: ${{ needs.publish.outputs.version }}
