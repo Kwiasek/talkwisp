@@ -70,9 +70,11 @@ ksni = { version = "0.3", features = ["blocking"] }
 notify-rust = "4"
 x11rb = "0.13"
 
-# One change from the original: bans without an IP address can be read (look for "Talkwisp" in Messages.toml).
+# One change in each from the original, marked with "Talkwisp": bans without an IP address can be read (Messages.toml),
+# and so can identities whose key starts with a zero (crypto.rs).
 [patch."https://github.com/ReSpeak/tsclientlib"]
 tsproto-structs = { path = "vendor/tsproto-structs" }
+tsproto-types = { path = "vendor/tsproto-types" }
 
 [profile.release]
 lto = "thin"
