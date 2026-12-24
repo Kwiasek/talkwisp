@@ -35,6 +35,7 @@ Leave names in braces, such as `{name}`, unchanged. `cargo test` finds missing a
 | `src/ui.rs`, `src/ui/` | interface, themes, menus and dialogs |
 | `src/update.rs`, `src/i18n.rs` | updates and languages |
 | `vendor/tsproto-structs` | part of tsclientlib with one change: bans without an IP address can be read |
+| `vendor/tsproto-types` | the same, with one change: identities whose key starts with a zero can be read |
 
 ## Releasing
 

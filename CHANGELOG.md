@@ -2,6 +2,10 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## 0.14.1
+
+- Importing a TeamSpeak identity no longer fails for about one identity in 256
+
 ## 0.14.0
 
 - Game overlay on Windows: a small window above the game shows who is talking, and clicks go through it. Switch it on in the settings; games need the borderless or windowed mode

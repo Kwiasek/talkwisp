@@ -107,6 +107,17 @@ mod tests {
         }
     }
 
+    /// TeamSpeak leaves out the zeros at the start of a key, which happens in one of 256.
+    #[test]
+    fn keys_starting_with_zeros_are_read() {
+        for zeros in 1..4 {
+            let mut key = [7; 32];
+            key[..zeros].fill(0);
+            let id = Identity::new(tsproto_types::crypto::EccKeyPrivP256::from_short(&key).unwrap(), 5);
+            assert_eq!(uid(&parse(&exported(&id)).unwrap()), uid(&id), "{zeros}");
+        }
+    }
+
     #[test]
     fn no_identity_is_ever_lost() {
         let dir = std::env::temp_dir().join(format!("talkwisp-identity-{}", std::process::id()));
