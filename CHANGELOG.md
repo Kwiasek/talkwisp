@@ -2,6 +2,10 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## 0.15.0
+
+- On Omarchy the System theme takes the background and accent of the desktop's theme, and follows it when the theme changes
+
 ## 0.14.1
 
 - Importing a TeamSpeak identity no longer fails for about one identity in 256
