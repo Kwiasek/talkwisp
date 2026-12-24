@@ -436,6 +436,7 @@ impl Talkwisp {
         let user_volume = slider(cx, 0., 2., 0.05, 1.);
         let stream_volume = slider(cx, 0., 1., 0.02, 1.);
 
+        look::refresh_desktop();
         look::apply(&s, window, cx);
         let picker = |cx: &mut Cx, window: &mut Window, color: u32| {
             cx.new(|cx| {
@@ -545,6 +546,27 @@ impl Talkwisp {
             }
         })
         .detach();
+
+        // Omarchy announces no new theme to other programs, so its colors are read again now and then.
+        if cfg!(target_os = "linux") {
+            cx.spawn_in(window, async move |this, cx| loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let alive = this.update_in(cx, |this, window, cx| {
+                    if look::refresh_desktop() {
+                        if this.core.settings().look == Look::System {
+                            this.apply_look(window, cx);
+                        } else {
+                            // The settings show the System theme's colors.
+                            cx.notify();
+                        }
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            })
+            .detach();
+        }
 
         let idle = cx.focus_handle();
         subs.push(cx.on_focus_lost(window, |this, window, cx| this.idle.focus(window, cx)));
@@ -1971,9 +1993,9 @@ impl Talkwisp {
     }
 
     fn look_view(&self, s: &Settings, window: &Window, cx: &mut Cx) -> Div {
-        let dark = look::system_dark(window);
+        let desktop = look::desktop(window);
         let chips = Look::ALL.into_iter().enumerate().map(|(i, (look, label))| {
-            let c = look.palette(s, dark);
+            let c = look.palette(s, desktop);
             let dot = div()
                 .size(px(16.))
                 .flex_none()
