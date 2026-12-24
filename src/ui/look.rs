@@ -38,10 +38,13 @@ impl Look {
         (Self::Custom, key!("Custom")),
     ];
 
-    pub fn palette(self, s: &Settings, system_dark: bool) -> Palette {
+    pub fn palette(self, s: &Settings, desktop: Desktop) -> Palette {
         match self {
-            Self::System if system_dark => Self::Dark.palette(s, true),
-            Self::System => Self::Light.palette(s, false),
+            Self::System => match desktop.colors {
+                Some((background, accent)) => Palette::new(background, accent, false),
+                None if desktop.dark => Self::Dark.palette(s, desktop),
+                None => Self::Light.palette(s, desktop),
+            },
             Self::Light => Palette::new(0xeef3f2, 0x0f8f74, false),
             Self::Dark => Palette::new(0x16181b, 0x7ee6c8, false),
             Self::Green => Palette::new(0x0b1a18, 0x7ee6c8, false),
@@ -52,6 +55,14 @@ impl Look {
             Self::Custom => Palette::new(s.background, s.accent, false),
         }
     }
+}
+
+/// What the desktop asks for: dark or light, and on Omarchy the colors of its theme.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Desktop {
+    pub dark: bool,
+    /// Background and accent.
+    pub colors: Option<(u32, u32)>,
 }
 
 /// `u32` colors are 0xRRGGBB, `Rgba` ones have transparency.
@@ -211,11 +222,14 @@ impl Palette {
     }
 }
 
-thread_local!(static NOW: Cell<Option<Palette>> = const { Cell::new(None) });
+thread_local! {
+    static NOW: Cell<Option<Palette>> = const { Cell::new(None) };
+    static OMARCHY: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
+}
 
 /// The current palette. The whole interface runs on one thread.
 pub fn p() -> Palette {
-    NOW.get().unwrap_or_else(|| Look::Green.palette(&Settings::default(), true))
+    NOW.get().unwrap_or_else(|| Look::Green.palette(&Settings::default(), Desktop::default()))
 }
 
 /// Corner rounding.
@@ -280,13 +294,49 @@ pub fn drop<E: Styled>(e: E) -> E {
     if p().flat { e } else { e.shadow(edges(8.)) }
 }
 
-pub fn system_dark(window: &Window) -> bool {
-    matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
+pub fn desktop(window: &Window) -> Desktop {
+    Desktop {
+        dark: matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+        colors: OMARCHY.get(),
+    }
+}
+
+/// Reads the colors of Omarchy's theme again; true if they changed.
+pub fn refresh_desktop() -> bool {
+    let colors = omarchy_colors();
+    OMARCHY.replace(colors) != colors
+}
+
+/// Background and accent of the theme Omarchy applied last, none without Omarchy.
+fn omarchy_colors() -> Option<(u32, u32)> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let home = std::env::var_os("HOME")?;
+    let path = std::path::Path::new(&home).join(".local/state/omarchy/current/theme/colors.toml");
+    theme_colors(&std::fs::read_to_string(path).ok()?)
+}
+
+/// `background` and `accent` of a colors.toml, written `key = "#rrggbb"`, quoted or bare, with or without a comment.
+fn theme_colors(text: &str) -> Option<(u32, u32)> {
+    let color = |key: &str| {
+        text.lines().find_map(|line| {
+            let (k, v) = line.split_once('=')?;
+            let v = v.trim().trim_start_matches(['"', '\'']).strip_prefix('#')?;
+            let (hex, rest) = v.split_at_checked(6)?;
+            let ends = rest.is_empty() || rest.starts_with(['"', '\'', ' ', '\t', '#']);
+            if k.trim() != key || !ends || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            u32::from_str_radix(hex, 16).ok()
+        })
+    };
+    Some((color("background")?, color("accent")?))
 }
 
 /// Sets the palette everywhere, including the library's fields and sliders.
 pub fn apply(s: &Settings, window: &mut Window, cx: &mut App) {
-    let c = s.look.palette(s, system_dark(window));
+    let c = s.look.palette(s, desktop(window));
     NOW.set(Some(c));
     Theme::change(if c.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     Theme::update(cx, |t| {
@@ -478,8 +528,8 @@ mod tests {
     fn every_theme_is_readable() {
         let mut s = Settings::default();
         for (look, name) in Look::ALL {
-            check(name, look.palette(&s, true));
-            check(name, look.palette(&s, false));
+            check(name, look.palette(&s, Desktop { dark: true, colors: None }));
+            check(name, look.palette(&s, Desktop { dark: false, colors: None }));
         }
         // Custom colors can be anything, even identical or garish.
         let step = |i: u32| [0u32, 0x55, 0x80, 0xaa, 0xff][i as usize % 5];
@@ -487,9 +537,20 @@ mod tests {
         for &background in &all {
             for &accent in &all {
                 (s.background, s.accent) = (background, accent);
-                check(&format!("{background:06x}/{accent:06x}"), Look::Custom.palette(&s, true));
+                check(&format!("{background:06x}/{accent:06x}"), Look::Custom.palette(&s, Desktop::default()));
             }
         }
+    }
+
+    #[test]
+    fn omarchy_colors_are_read() {
+        let text = "mode = \"dark\"\naccent = \"#5e83ad\" # blue\nbackground = #010911\ndark_background = \"#01070d\"\n";
+        assert_eq!(theme_colors(text), Some((0x010911, 0x5e83ad)));
+        assert_eq!(theme_colors("accent = \"#5e83ad\"\nbackground = \"#0109\"\n"), None);
+        assert_eq!(theme_colors("accent = '#5e83ad'\n background='#ffffff'"), Some((0xffffff, 0x5e83ad)));
+        let s = Settings::default();
+        let desktop = Desktop { dark: false, colors: Some((0x010911, 0x5e83ad)) };
+        assert!(Look::System.palette(&s, desktop).dark);
     }
 
     #[test]

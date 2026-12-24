@@ -31,7 +31,7 @@ It is an independent project, not affiliated with or endorsed by TeamSpeak Syste
 - **Hotkeys** for talking and muting that also work in games
 - **Profiles and channels**: avatars, descriptions, group icons, and icons showing which channels you can join
 - **Administration**: moving, kicking, banning and unbanning, groups, channels, permissions, server settings
-- **Themes**: following the system, light, dark, green, blue, violet, two classic ones and your own colors
+- **Themes**: following the system (on Omarchy also its theme's colors), light, dark, green, blue, violet, two classic ones and your own colors
 - **Saved passwords** of servers and channels, encrypted with a key kept by your system
 - **Languages**: English, Polski, Deutsch, Français, Español, Українська
 
