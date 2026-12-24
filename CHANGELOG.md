@@ -2,7 +2,7 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
-## Unreleased
+## 0.14.1
 
 - Importing a TeamSpeak identity no longer fails for about one identity in 256
 
