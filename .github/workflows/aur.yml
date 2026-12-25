@@ -20,8 +20,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      # Starts the tests: a pull request opened with this token does not start them itself.
-      actions: write
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ inputs.version }}
@@ -43,4 +41,3 @@ jobs:
             gh pr create --base main --head "$branch" --title "Update the AUR package to $VERSION" \
               --body "The version and checksum of the published release."
           fi
-          gh workflow run ci.yml --ref "$branch"

@@ -3,8 +3,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Started by aur.yml for the pull requests it opens.
-  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -24,9 +22,9 @@ jobs:
           fetch-depth: 0
       - id: files
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          # Started by hand on main there is nothing to compare, so everything runs. The same if the list cannot be made.
+          # Everything runs if the list is empty or cannot be made.
           files=$(git diff --no-renames --name-only "$BASE...HEAD") || files=
           echo "$files"
           if [[ -n $files ]] && ! grep -qvE '^([^/]*\.md|LICENSE-[A-Z]+|docs/.*|packaging/aur/.*|\.github/ISSUE_TEMPLATE/.*|\.github/workflows/(aur|release)\.yml)$' <<< "$files"; then
