@@ -9,27 +9,56 @@ permissions:
   contents: read
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # On main a change that skips the tests must not stop those of the one before it.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
+  # Whether the change can affect the program. The other jobs are skipped if not, which GitHub counts as passed;
+  # filtering by path above would leave the required checks waiting forever.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      program: ${{ steps.files.outputs.program }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: files
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
+        run: |
+          # Started by hand on main there is nothing to compare, so everything runs. The same if the list cannot be made.
+          files=$(git diff --no-renames --name-only "$BASE...HEAD") || files=
+          echo "$files"
+          if [[ -n $files ]] && ! grep -qvE '^([^/]*\.md|LICENSE-[A-Z]+|docs/.*|packaging/aur/.*|\.github/ISSUE_TEMPLATE/.*|\.github/workflows/(aur|release)\.yml)$' <<< "$files"; then
+            echo "program=false" >> "$GITHUB_OUTPUT"
+          fi
   windows:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.program != 'false' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked
-  # A program to try before the change is released.
+  # A program to try before the change is released. On main it only fills the cache, which pull requests and
+  # releases then use: they cannot read each other's caches, so only main saves any.
   windows-trial:
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.program != 'false' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+          shared-key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked
       - uses: actions/upload-artifact@v7
+        if: github.event_name == 'pull_request'
         with:
           name: talkwisp-windows-trial
           path: |
@@ -39,6 +68,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
   linux:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.program != 'false' }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -46,6 +77,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked
       - run: cargo build --locked --features demo
       - uses: actions/upload-artifact@v7
@@ -54,7 +86,8 @@ jobs:
           path: target/debug/talkwisp
           retention-days: 3
   linux-trial:
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.program != 'false' }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -62,9 +95,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+          shared-key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked
       - run: mkdir trial && tar -czf trial/talkwisp-linux-trial.tar.gz LICENSE-MIT LICENSE-APACHE -C target/release talkwisp
       - uses: actions/upload-artifact@v7
+        if: github.event_name == 'pull_request'
         with:
           name: talkwisp-linux-trial
           path: trial
@@ -74,6 +110,7 @@ jobs:
   # The software Vulkan driver in Ubuntu 22.04 leaves the window empty, so this needs a newer system.
   linux-window:
     needs: linux
+    if: ${{ !cancelled() && needs.linux.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
