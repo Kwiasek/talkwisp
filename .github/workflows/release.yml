@@ -146,7 +146,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      actions: write
     uses: ./.github/workflows/aur.yml
     with:
       version: ${{ needs.publish.outputs.version }}
