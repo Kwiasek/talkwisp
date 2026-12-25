@@ -41,19 +41,24 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked
-  # A program to try before the change is released.
+  # A program to try before the change is released. On main it only fills the cache, which pull requests and
+  # releases then use: they cannot read each other's caches, so only main saves any.
   windows-trial:
     needs: changes
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.program != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.program != 'false' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+          shared-key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked
       - uses: actions/upload-artifact@v7
+        if: github.event_name == 'pull_request'
         with:
           name: talkwisp-windows-trial
           path: |
@@ -72,6 +77,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked
       - run: cargo build --locked --features demo
       - uses: actions/upload-artifact@v7
@@ -81,7 +87,7 @@ jobs:
           retention-days: 3
   linux-trial:
     needs: changes
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.program != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.program != 'false' }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -89,9 +95,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+          shared-key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked
       - run: mkdir trial && tar -czf trial/talkwisp-linux-trial.tar.gz LICENSE-MIT LICENSE-APACHE -C target/release talkwisp
       - uses: actions/upload-artifact@v7
+        if: github.event_name == 'pull_request'
         with:
           name: talkwisp-linux-trial
           path: trial
