@@ -1,6 +1,6 @@
 pkgbase = talkwisp-bin
 	pkgdesc = Light voice chat client for TeamSpeak 3 servers
-	pkgver = 0.14.1
+	pkgver = 0.15.0
 	pkgrel = 1
 	url = https://github.com/Kwiasek/talkwisp
 	arch = x86_64
@@ -21,7 +21,7 @@ pkgbase = talkwisp-bin
 	conflicts = talkwisp
 	options = !strip
 	options = !debug
-	source = https://github.com/Kwiasek/talkwisp/releases/download/v0.14.1/talkwisp-0.14.1-linux-x86_64.tar.gz
-	sha256sums = c4cc4d52b7bf1a8e1b9e19e30029f637d2c9d464d1cd2f4c2523794e5f869339
+	source = https://github.com/Kwiasek/talkwisp/releases/download/v0.15.0/talkwisp-0.15.0-linux-x86_64.tar.gz
+	sha256sums = 8cfe2349b6d045236e1ed3932627c85f0b8279fa2e3efe746a47e2853c95471b
 
 pkgname = talkwisp-bin
